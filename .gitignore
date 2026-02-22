@@ -8,7 +8,7 @@ env/
 recordings/
 
 # Callback data (optional: uncomment to ignore)
-# data/callback_requests.json
+callback_requests.json
 
 # Python
 __pycache__/

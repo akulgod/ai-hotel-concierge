@@ -7,6 +7,7 @@ Then open the URL shown (e.g. http://localhost:7860/client) to talk to the conci
 
 import json
 import os
+import random
 import re
 import uuid
 import wave
@@ -41,7 +42,7 @@ from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport, get_transport_client_id
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.services.sarvam.stt import SarvamSTTService
-from pipecat.services.sarvam.tts import SarvamTTSService
+from pipecat.services.sarvam.tts import SarvamTTSService, get_speakers_for_model
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.daily.transport import DailyParams
 from sarvam_llm import (
@@ -55,40 +56,109 @@ logger.info("Pipeline components loaded")
 # Paths
 PROJECT_ROOT = Path(__file__).resolve().parent
 HOTEL_FACTS_PATH = PROJECT_ROOT / "hotel-facts.json"
+SYSTEM_PROMPT_TEMPLATE_PATH = PROJECT_ROOT / "prompts" / "concierge_system_instructions.txt"
 DATA_DIR = PROJECT_ROOT / "data"
 CALLBACK_REQUESTS_PATH = DATA_DIR / "callback_requests.json"
 RECORDINGS_DIR = PROJECT_ROOT / "recordings"
+DEFAULT_TTS_MODEL = "bulbul:v3"
+DEFAULT_TTS_SPEAKER = "shubh"
+_LAST_TTS_SPEAKER: str | None = None
 
 
 def _load_hotel_facts() -> dict:
     if not HOTEL_FACTS_PATH.exists():
-        return {}
-    with open(HOTEL_FACTS_PATH, encoding="utf-8") as f:
-        return json.load(f)
+        raise FileNotFoundError(f"Hotel facts file not found: {HOTEL_FACTS_PATH}")
+
+    try:
+        with open(HOTEL_FACTS_PATH, encoding="utf-8") as f:
+            facts = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Hotel facts JSON is invalid: {HOTEL_FACTS_PATH}") from exc
+
+    if not isinstance(facts, dict) or not facts:
+        raise ValueError(f"Hotel facts must be a non-empty JSON object: {HOTEL_FACTS_PATH}")
+
+    logger.info(
+        "Loaded hotel facts from {} with sections: {}",
+        HOTEL_FACTS_PATH,
+        ", ".join(sorted(facts.keys())),
+    )
+    return facts
+
+
+def _load_system_prompt_template() -> str:
+    if not SYSTEM_PROMPT_TEMPLATE_PATH.exists():
+        raise FileNotFoundError(f"System prompt template not found: {SYSTEM_PROMPT_TEMPLATE_PATH}")
+
+    with open(SYSTEM_PROMPT_TEMPLATE_PATH, encoding="utf-8") as f:
+        template = f.read().strip()
+
+    if "{{FACTS_JSON}}" not in template or "{{CALLBACK_INSTRUCTION}}" not in template:
+        raise ValueError(
+            "System prompt template must include {{FACTS_JSON}} and {{CALLBACK_INSTRUCTION}} placeholders."
+        )
+    return template
 
 
 def _build_concierge_system_prompt(facts: dict, tool_calling_enabled: bool) -> str:
-    facts_text = json.dumps(facts, indent=2) if facts else "{}"
+    facts_text = json.dumps(facts, indent=2, ensure_ascii=False)
     callback_instruction = (
         "Say politely that you will have a manager call them back, then call the schedule_manager_callback tool "
         "with the guest's name (if they gave it), the topic they asked about, and any preferred time or note they mentioned."
         if tool_calling_enabled
         else "Say politely that you will have a manager call them back and ask for their name and preferred callback time."
     )
+    template = _load_system_prompt_template()
     return (
-        "You are the hotel concierge. Use ONLY the following facts to answer. Do not invent anything. "
-        "Always be polite and respectful. Respond in the same language the guest uses. "
-        "If the guest's language is unclear, respond in English. Keep answers brief and conversational. "
-        "Do not use special characters or markdown.\n\n"
-        "FACTS:\n" + facts_text + "\n\n"
-        "If the guest asks something not covered by these facts, or you are unsure, do NOT guess. "
-        + callback_instruction
+        template.replace("{{FACTS_JSON}}", facts_text).replace("{{CALLBACK_INSTRUCTION}}", callback_instruction)
     )
 
 
 def _get_sarvam_headers() -> dict:
     key = os.getenv("SARVAM_API_KEY") or ""
     return {"api-subscription-key": key}
+
+
+def _resolve_sarvam_tts_model() -> str:
+    return os.getenv("SARVAM_TTS_MODEL", DEFAULT_TTS_MODEL)
+
+
+def _choose_session_tts_speaker(tts_model: str) -> str:
+    global _LAST_TTS_SPEAKER
+
+    forced_speaker = os.getenv("SARVAM_TTS_SPEAKER")
+    if forced_speaker:
+        logger.info(
+            "Using forced TTS speaker '{}' from SARVAM_TTS_SPEAKER for model '{}'",
+            forced_speaker,
+            tts_model,
+        )
+        _LAST_TTS_SPEAKER = forced_speaker
+        return forced_speaker
+
+    speakers = get_speakers_for_model(tts_model)
+    if not speakers:
+        logger.warning(
+            "No speaker list returned for model '{}'; falling back to '{}'",
+            tts_model,
+            DEFAULT_TTS_SPEAKER,
+        )
+        _LAST_TTS_SPEAKER = DEFAULT_TTS_SPEAKER
+        return DEFAULT_TTS_SPEAKER
+
+    pool = [speaker for speaker in speakers if speaker != _LAST_TTS_SPEAKER]
+    if not pool:
+        pool = speakers
+
+    selected = random.SystemRandom().choice(pool)
+    _LAST_TTS_SPEAKER = selected
+    logger.info(
+        "Selected session TTS speaker '{}' for model '{}' (available_speakers={})",
+        selected,
+        tts_model,
+        len(speakers),
+    )
+    return selected
 
 
 def _detect_target_language_code(text: str) -> str:
@@ -254,6 +324,15 @@ def _append_callback_request(
     _ensure_dirs()
     from datetime import datetime
 
+    logger.info(
+        "Scheduling manager callback: call_id={} participant_id={} guest_name={} topic={} preferred_time_or_note={}",
+        call_id,
+        participant_id or "-",
+        guest_name or "Guest",
+        (topic or "-").strip(),
+        (preferred_time_or_note or "-").strip(),
+    )
+
     record = {
         "call_id": call_id,
         "participant_id": participant_id,
@@ -274,7 +353,11 @@ def _append_callback_request(
     existing.append(record)
     with open(CALLBACK_REQUESTS_PATH, "w", encoding="utf-8") as f:
         json.dump(existing, f, indent=2)
-    logger.info(f"Callback scheduled: {record}")
+    logger.info(
+        "Manager callback persisted to {} (total_requests={})",
+        CALLBACK_REQUESTS_PATH,
+        len(existing),
+    )
 
 
 def _normalize_timestamp(value: Any) -> str | int | float | None:
@@ -293,6 +376,21 @@ def _assistant_requested_callback(text: str) -> bool:
         "call you back",
         "callback",
         "call back",
+    )
+    return any(indicator in lowered for indicator in indicators)
+
+
+def _user_requested_manager_callback(text: str) -> bool:
+    lowered = (text or "").lower()
+    indicators = (
+        "manager callback",
+        "callback",
+        "call back",
+        "call me back",
+        "manager call",
+        "manager to call",
+        "speak to manager",
+        "talk to manager",
     )
     return any(indicator in lowered for indicator in indicators)
 
@@ -322,11 +420,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         mode="transcribe",
         language="unknown",
     )
+    tts_model = _resolve_sarvam_tts_model()
+    selected_speaker = _choose_session_tts_speaker(tts_model)
     tts = SarvamTTSService(
         api_key=sarvam_key,
         target_language_code="en-IN",
-        model="bulbul:v3",
-        speaker="shubh",
+        model=tts_model,
+        voice_id=selected_speaker,
     )
     llm = create_sarvam_llm_service(
         api_key=sarvam_key,
@@ -343,12 +443,21 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     session_closed = False
     last_user_query = ""
     callback_logged_for_last_query = False
+    user_requested_callback_for_last_query = False
+    logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
 
     async def schedule_manager_callback_handler(params: FunctionCallParams):
+        nonlocal callback_logged_for_last_query
         args = params.arguments
         guest_name = args.get("guest_name", "Guest")
         topic = args.get("topic", "")
         preferred_time_or_note = args.get("preferred_time_or_note", "")
+        logger.info(
+            "LLM tool call schedule_manager_callback received: call_id={} guest_name={} topic={}",
+            call_id,
+            guest_name or "Guest",
+            (topic or "-").strip(),
+        )
         _append_callback_request(
             call_id=call_id,
             participant_id=participant_context["participant_id"],
@@ -358,6 +467,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             topic=topic,
             preferred_time_or_note=preferred_time_or_note,
         )
+        callback_logged_for_last_query = True
         await params.result_callback({
             "scheduled": True,
             "message": "A manager will call the guest back.",
@@ -428,7 +538,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message: UserTurnStoppedMessage):
-        nonlocal callback_logged_for_last_query, current_tts_language, last_user_query
+        nonlocal callback_logged_for_last_query
+        nonlocal current_tts_language
+        nonlocal last_user_query
+        nonlocal user_requested_callback_for_last_query
         detected_language = _detect_target_language_code(message.content)
         if detected_language != current_tts_language:
             current_tts_language = detected_language
@@ -439,6 +552,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
         last_user_query = message.content or ""
         callback_logged_for_last_query = False
+        user_requested_callback_for_last_query = _user_requested_manager_callback(last_user_query)
         transcript_turns.append({
             "role": "user",
             "content": message.content,
@@ -447,18 +561,33 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(aggregator, message: AssistantTurnStoppedMessage):
-        nonlocal callback_logged_for_last_query
+        nonlocal callback_logged_for_last_query, user_requested_callback_for_last_query
         transcript_turns.append({
             "role": "assistant",
             "content": message.content,
             "timestamp": _normalize_timestamp(getattr(message, "timestamp", None)),
         })
-        if (
-            not tool_calling_enabled
-            and not callback_logged_for_last_query
-            and _assistant_requested_callback(message.content)
+        should_write_fallback_callback = (
+            not callback_logged_for_last_query
             and last_user_query
-        ):
+            and (
+                user_requested_callback_for_last_query
+                or (not tool_calling_enabled and _assistant_requested_callback(message.content))
+            )
+        )
+
+        if should_write_fallback_callback:
+            fallback_reason = (
+                "user explicitly requested manager callback"
+                if user_requested_callback_for_last_query
+                else "assistant callback phrase detection"
+            )
+            logger.info(
+                "Fallback callback persistence triggered: call_id={} reason={} topic={}",
+                call_id,
+                fallback_reason,
+                last_user_query.strip(),
+            )
             _append_callback_request(
                 call_id=call_id,
                 participant_id=participant_context["participant_id"],
@@ -488,7 +617,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         )
         await audiobuffer.start_recording()
         messages.append(
-            {"role": "user", "content": "Please greet me and briefly introduce yourself as the hotel concierge."}
+            {
+                "role": "user",
+                "content": "For your first line, reply with exactly this sentence and nothing else: Front desk, how may I help you?",
+            }
         )
         await task.queue_frames([LLMRunFrame()])
 
