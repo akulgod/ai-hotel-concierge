@@ -7,9 +7,12 @@ Then open the URL shown (e.g. http://localhost:7860/client) to talk to the conci
 
 import json
 import os
+import re
 import uuid
 import wave
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from loguru import logger
@@ -22,6 +25,7 @@ from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import TTSUpdateSettingsFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -34,13 +38,17 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.runner.types import RunnerArguments
-from pipecat.runner.utils import create_transport
+from pipecat.runner.utils import create_transport, get_transport_client_id
 from pipecat.services.llm_service import FunctionCallParams
-from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.sarvam.stt import SarvamSTTService
 from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.daily.transport import DailyParams
+from sarvam_llm import (
+    create_sarvam_llm_service,
+    resolve_sarvam_llm_model,
+    sarvam_model_supports_tool_calling,
+)
 
 logger.info("Pipeline components loaded")
 
@@ -59,15 +67,22 @@ def _load_hotel_facts() -> dict:
         return json.load(f)
 
 
-def _build_concierge_system_prompt(facts: dict) -> str:
+def _build_concierge_system_prompt(facts: dict, tool_calling_enabled: bool) -> str:
     facts_text = json.dumps(facts, indent=2) if facts else "{}"
-    return (
-        "You are the hotel concierge. Use ONLY the following facts to answer. Do not invent anything. "
-        "Keep answers brief and conversational. Do not use special characters or markdown.\n\n"
-        "FACTS:\n" + facts_text + "\n\n"
-        "If the guest asks something not covered by these facts, or you are unsure, do NOT guess. "
+    callback_instruction = (
         "Say politely that you will have a manager call them back, then call the schedule_manager_callback tool "
         "with the guest's name (if they gave it), the topic they asked about, and any preferred time or note they mentioned."
+        if tool_calling_enabled
+        else "Say politely that you will have a manager call them back and ask for their name and preferred callback time."
+    )
+    return (
+        "You are the hotel concierge. Use ONLY the following facts to answer. Do not invent anything. "
+        "Always be polite and respectful. Respond in the same language the guest uses. "
+        "If the guest's language is unclear, respond in English. Keep answers brief and conversational. "
+        "Do not use special characters or markdown.\n\n"
+        "FACTS:\n" + facts_text + "\n\n"
+        "If the guest asks something not covered by these facts, or you are unsure, do NOT guess. "
+        + callback_instruction
     )
 
 
@@ -76,17 +91,174 @@ def _get_sarvam_headers() -> dict:
     return {"api-subscription-key": key}
 
 
+def _detect_target_language_code(text: str) -> str:
+    """Detect likely language from script and map to Sarvam TTS target_language_code."""
+    if not text:
+        return "en-IN"
+
+    for ch in text:
+        code = ord(ch)
+        if 0x0980 <= code <= 0x09FF:  # Bengali
+            return "bn-IN"
+        if 0x0A00 <= code <= 0x0A7F:  # Gurmukhi (Punjabi)
+            return "pa-IN"
+        if 0x0A80 <= code <= 0x0AFF:  # Gujarati
+            return "gu-IN"
+        if 0x0B00 <= code <= 0x0B7F:  # Odia
+            return "od-IN"
+        if 0x0B80 <= code <= 0x0BFF:  # Tamil
+            return "ta-IN"
+        if 0x0C00 <= code <= 0x0C7F:  # Telugu
+            return "te-IN"
+        if 0x0C80 <= code <= 0x0CFF:  # Kannada
+            return "kn-IN"
+        if 0x0D00 <= code <= 0x0D7F:  # Malayalam
+            return "ml-IN"
+        if 0x0900 <= code <= 0x097F:  # Devanagari (Hindi/Marathi)
+            # Heuristic: treat Devanagari as Hindi for TTS selection.
+            return "hi-IN"
+
+    return "en-IN"
+
+
 def _ensure_dirs():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _append_callback_request(call_id: str, participant_id: str, guest_name: str, topic: str, preferred_time_or_note: str):
+def _sanitize_identifier(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value or "")
+    return cleaned.strip("-_.")[:120]
+
+
+def _extract_call_id_from_body(body: Any) -> str:
+    if hasattr(body, "model_dump"):
+        body = body.model_dump()
+    if not isinstance(body, dict):
+        return ""
+
+    for key in ("call_id", "callId", "CallUUID", "call_uuid", "callSid"):
+        value = body.get(key)
+        if value:
+            return str(value)
+
+    dialin = body.get("dialin_settings")
+    if hasattr(dialin, "model_dump"):
+        dialin = dialin.model_dump()
+    if isinstance(dialin, dict):
+        for key in ("call_id", "callId"):
+            value = dialin.get(key)
+            if value:
+                return str(value)
+
+    return ""
+
+
+def _extract_room_name(room_url: str) -> str:
+    if not room_url:
+        return ""
+    path = urlparse(room_url).path.strip("/")
+    if not path:
+        return ""
+    segments = [segment for segment in path.split("/") if segment]
+    return segments[-1] if segments else ""
+
+
+def _resolve_call_id(transport: BaseTransport, runner_args: RunnerArguments) -> str:
+    body_call_id = _sanitize_identifier(_extract_call_id_from_body(getattr(runner_args, "body", None)))
+    if body_call_id:
+        return body_call_id
+
+    room_name = _sanitize_identifier(_extract_room_name(getattr(transport, "room_url", "")))
+    if room_name:
+        return f"daily-{room_name}"
+
+    return uuid.uuid4().hex
+
+
+def _extract_participant_metadata(
+    transport: BaseTransport, runner_args: RunnerArguments, client: Any | None = None
+) -> dict[str, str]:
+    metadata = {
+        "participant_id": "",
+        "participant_name": "",
+        "from_number": "",
+    }
+
+    body = getattr(runner_args, "body", {})
+    if hasattr(body, "model_dump"):
+        body = body.model_dump()
+    if isinstance(body, dict):
+        for key in ("from_number", "from", "From", "caller", "caller_number"):
+            value = body.get(key)
+            if value:
+                metadata["from_number"] = str(value)
+                break
+
+        dialin = body.get("dialin_settings")
+        if hasattr(dialin, "model_dump"):
+            dialin = dialin.model_dump()
+        if isinstance(dialin, dict):
+            dialin_from = dialin.get("From") or dialin.get("from")
+            if dialin_from:
+                metadata["from_number"] = str(dialin_from)
+
+    if isinstance(client, dict):
+        participant_id = client.get("id") or client.get("participantId")
+        if participant_id:
+            metadata["participant_id"] = str(participant_id)
+
+        info = client.get("info") if isinstance(client.get("info"), dict) else {}
+        participant_name = (
+            client.get("name")
+            or client.get("userName")
+            or client.get("user_name")
+            or client.get("username")
+            or info.get("userName")
+            or info.get("name")
+            or info.get("displayName")
+        )
+        if participant_name:
+            metadata["participant_name"] = str(participant_name)
+
+        from_number = (
+            client.get("From")
+            or client.get("from")
+            or client.get("phone")
+            or client.get("phoneNumber")
+            or client.get("phone_number")
+        )
+        if from_number:
+            metadata["from_number"] = str(from_number)
+
+    if not metadata["participant_id"] and client is not None:
+        extracted_id = get_transport_client_id(transport, client)
+        if extracted_id:
+            metadata["participant_id"] = str(extracted_id)
+
+    if not metadata["participant_id"]:
+        metadata["participant_id"] = "web_guest"
+
+    return metadata
+
+
+def _append_callback_request(
+    call_id: str,
+    participant_id: str,
+    participant_name: str,
+    from_number: str,
+    guest_name: str,
+    topic: str,
+    preferred_time_or_note: str,
+):
     _ensure_dirs()
     from datetime import datetime
+
     record = {
         "call_id": call_id,
         "participant_id": participant_id,
+        "participant_name": participant_name,
+        "from_number": from_number,
         "guest_name": guest_name,
         "topic": topic,
         "preferred_time_or_note": preferred_time_or_note,
@@ -105,6 +277,26 @@ def _append_callback_request(call_id: str, participant_id: str, guest_name: str,
     logger.info(f"Callback scheduled: {record}")
 
 
+def _normalize_timestamp(value: Any) -> str | int | float | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, int, float)):
+        return value
+    return str(value)
+
+
+def _assistant_requested_callback(text: str) -> bool:
+    lowered = (text or "").lower()
+    indicators = (
+        "manager will call",
+        "manager can call",
+        "call you back",
+        "callback",
+        "call back",
+    )
+    return any(indicator in lowered for indicator in indicators)
+
+
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     """Build and run the concierge pipeline."""
     logger.info("Starting hotel concierge bot")
@@ -114,26 +306,20 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         raise ValueError("SARVAM_API_KEY is required (set in .env)")
 
     _ensure_dirs()
+    llm_model = resolve_sarvam_llm_model()
+    tool_calling_enabled = sarvam_model_supports_tool_calling(llm_model)
     facts = _load_hotel_facts()
-    system_content = _build_concierge_system_prompt(facts)
-
-    # Callback tool schema
-    schedule_callback_schema = FunctionSchema(
-        name="schedule_manager_callback",
-        description="Schedule a manager to call the guest back when the question is not covered by hotel facts.",
-        properties={
-            "guest_name": {"type": "string", "description": "Guest's name if they provided it, otherwise empty or 'Guest'."},
-            "topic": {"type": "string", "description": "What the guest asked about or needs help with."},
-            "preferred_time_or_note": {"type": "string", "description": "Any preferred callback time or note the guest mentioned."},
-        },
-        required=["guest_name", "topic", "preferred_time_or_note"],
+    system_content = _build_concierge_system_prompt(facts, tool_calling_enabled=tool_calling_enabled)
+    logger.info(
+        "Using Sarvam LLM model '{}' (tool_calling_enabled={})",
+        llm_model,
+        tool_calling_enabled,
     )
-    tools = ToolsSchema(standard_tools=[schedule_callback_schema])
 
     stt = SarvamSTTService(
         api_key=sarvam_key,
         model="saaras:v3",
-        mode="translate",
+        mode="transcribe",
         language="unknown",
     )
     tts = SarvamTTSService(
@@ -142,34 +328,72 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         model="bulbul:v3",
         speaker="shubh",
     )
-    llm = OpenAILLMService(
+    llm = create_sarvam_llm_service(
         api_key=sarvam_key,
-        model="sarvam-m",
-        base_url="https://api.sarvam.ai/v1",
         default_headers=_get_sarvam_headers(),
+        model=llm_model,
     )
 
-    call_id = uuid.uuid4().hex
-    participant_id = "web_guest"
+    call_id = _resolve_call_id(transport, runner_args)
+    participant_context = _extract_participant_metadata(transport, runner_args)
     transcript_turns: list[dict] = []
     audio_chunks: list[bytes] = []
     audio_params: dict = {}
+    current_tts_language = "en-IN"
+    session_closed = False
+    last_user_query = ""
+    callback_logged_for_last_query = False
 
     async def schedule_manager_callback_handler(params: FunctionCallParams):
         args = params.arguments
         guest_name = args.get("guest_name", "Guest")
         topic = args.get("topic", "")
         preferred_time_or_note = args.get("preferred_time_or_note", "")
-        _append_callback_request(call_id, participant_id, guest_name, topic, preferred_time_or_note)
+        _append_callback_request(
+            call_id=call_id,
+            participant_id=participant_context["participant_id"],
+            participant_name=participant_context["participant_name"],
+            from_number=participant_context["from_number"],
+            guest_name=guest_name,
+            topic=topic,
+            preferred_time_or_note=preferred_time_or_note,
+        )
         await params.result_callback({
             "scheduled": True,
             "message": "A manager will call the guest back.",
         })
 
-    llm.register_function("schedule_manager_callback", schedule_manager_callback_handler)
+    tools = None
+    if tool_calling_enabled:
+        schedule_callback_schema = FunctionSchema(
+            name="schedule_manager_callback",
+            description="Schedule a manager to call the guest back when the question is not covered by hotel facts.",
+            properties={
+                "guest_name": {
+                    "type": "string",
+                    "description": "Guest's name if they provided it, otherwise empty or 'Guest'.",
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "What the guest asked about or needs help with.",
+                },
+                "preferred_time_or_note": {
+                    "type": "string",
+                    "description": "Any preferred callback time or note the guest mentioned.",
+                },
+            },
+            required=["guest_name", "topic", "preferred_time_or_note"],
+        )
+        tools = ToolsSchema(standard_tools=[schedule_callback_schema])
+        llm.register_function("schedule_manager_callback", schedule_manager_callback_handler)
+    else:
+        logger.warning(
+            "Model '{}' does not support tool calling. Running without tools and using callback phrase detection fallback.",
+            llm_model,
+        )
 
     messages = [{"role": "system", "content": system_content}]
-    context = LLMContext(messages=messages, tools=tools)
+    context = LLMContext(messages=messages, tools=tools) if tools else LLMContext(messages=messages)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
@@ -204,19 +428,47 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message: UserTurnStoppedMessage):
+        nonlocal callback_logged_for_last_query, current_tts_language, last_user_query
+        detected_language = _detect_target_language_code(message.content)
+        if detected_language != current_tts_language:
+            current_tts_language = detected_language
+            await task.queue_frames(
+                [TTSUpdateSettingsFrame(settings={"target_language_code": current_tts_language})]
+            )
+            logger.info(f"Updated TTS language to {current_tts_language}")
+
+        last_user_query = message.content or ""
+        callback_logged_for_last_query = False
         transcript_turns.append({
             "role": "user",
             "content": message.content,
-            "timestamp": getattr(message, "timestamp", None),
+            "timestamp": _normalize_timestamp(getattr(message, "timestamp", None)),
         })
 
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(aggregator, message: AssistantTurnStoppedMessage):
+        nonlocal callback_logged_for_last_query
         transcript_turns.append({
             "role": "assistant",
             "content": message.content,
-            "timestamp": getattr(message, "timestamp", None),
+            "timestamp": _normalize_timestamp(getattr(message, "timestamp", None)),
         })
+        if (
+            not tool_calling_enabled
+            and not callback_logged_for_last_query
+            and _assistant_requested_callback(message.content)
+            and last_user_query
+        ):
+            _append_callback_request(
+                call_id=call_id,
+                participant_id=participant_context["participant_id"],
+                participant_name=participant_context["participant_name"],
+                from_number=participant_context["from_number"],
+                guest_name="Guest",
+                topic=last_user_query,
+                preferred_time_or_note="",
+            )
+            callback_logged_for_last_query = True
 
     @audiobuffer.event_handler("on_audio_data")
     async def on_audio_data(buffer, audio, sample_rate, num_channels):
@@ -227,16 +479,27 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
-        logger.info("Client connected")
+        participant_context.update(_extract_participant_metadata(transport, runner_args, client))
+        logger.info(
+            "Client connected: participant_id={} participant_name={} from_number={}",
+            participant_context["participant_id"],
+            participant_context["participant_name"] or "-",
+            participant_context["from_number"] or "-",
+        )
         await audiobuffer.start_recording()
         messages.append(
-            {"role": "system", "content": "Say hello and briefly introduce yourself as the hotel concierge."}
+            {"role": "user", "content": "Please greet me and briefly introduce yourself as the hotel concierge."}
         )
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
+        nonlocal session_closed
+        if session_closed:
+            return
+        session_closed = True
         logger.info("Client disconnected")
+        await audiobuffer.stop_recording()
         await task.cancel()
 
         call_dir = RECORDINGS_DIR / call_id
@@ -244,7 +507,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
         transcript_path = call_dir / "transcript.json"
         with open(transcript_path, "w", encoding="utf-8") as f:
-            json.dump(transcript_turns, f, indent=2)
+            json.dump(transcript_turns, f, indent=2, ensure_ascii=False)
         logger.info(f"Wrote transcript to {transcript_path}")
 
         if audio_chunks and audio_params:

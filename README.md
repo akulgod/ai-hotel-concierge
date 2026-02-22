@@ -6,7 +6,7 @@ A cost-effective prototype voice agent for hotel concierge using **Indian techno
 
 - **Voice**: Sarvam Saaras (STT), Bulbul (TTS), Sarvam-M (LLM) — all Indian, with free-tier options.
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
-- **Facts**: All answers are limited to `hotel-facts.json`. Unknown questions trigger a manager callback and the `schedule_manager_callback` tool.
+- **Facts**: All answers are limited to `hotel-facts.json`. Unknown questions trigger a manager callback; tool-calling is used when the selected LLM model supports it.
 - **Recording**: Each call is stored under `recordings/<call_id>/` with `transcript.json` and `audio.wav` for training.
 
 ## Prerequisites
@@ -27,7 +27,7 @@ A cost-effective prototype voice agent for hotel concierge using **Indian techno
 
    ```bash
    pip install -r requirements.txt
-   # or: pip install "pipecat-ai[runner,webrtc,daily,openai,sarvam]" fastapi "uvicorn[standard]" python-dotenv loguru
+   # or: pip install "pipecat-ai[runner,webrtc,daily,sarvam]" fastapi "uvicorn[standard]" python-dotenv loguru
    ```
 
 3. Copy environment example and set your Sarvam key:
@@ -61,10 +61,11 @@ uvicorn server:app --reload --port 8000
 - **`.env`**:
   - `SARVAM_API_KEY` (required): Sarvam API key for STT, TTS, and LLM.
   - `DAILY_API_KEY`: Optional for local runs; auto-provided when using Pipecat Cloud.
+  - `SARVAM_LLM_MODEL`: Optional override for chat model (default: `sarvam-m`; tool calling requires `sarvam-30b` or `sarvam-105b`).
 
 ## Callbacks and recordings
 
-- **Manager callbacks**: When the agent doesn’t know an answer, it says a manager will call back and calls the `schedule_manager_callback` tool. Requests are appended to `data/callback_requests.json` (no outbound call or calendar in this prototype).
+- **Manager callbacks**: When the agent doesn’t know an answer, it says a manager will call back. With tool-capable models (`sarvam-30b`/`sarvam-105b`) it calls `schedule_manager_callback`; otherwise it uses a callback phrase fallback and still appends to `data/callback_requests.json` (no outbound call or calendar in this prototype).
 - **Recordings**: Each session is saved under `recordings/<call_id>/`:
   - `transcript.json`: Conversation turns (user and assistant) with timestamps.
   - `audio.wav`: Full call audio (both parties).
