@@ -1,5 +1,5 @@
 # Hotel Concierge Voice Agent — use Python 3.10, 3.11, or 3.12
-pipecat-ai[daily,openai,sarvam]
+pipecat-ai[runner,webrtc,daily,openai,sarvam]
 fastapi
 uvicorn[standard]
 python-dotenv

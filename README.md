@@ -27,7 +27,7 @@ A cost-effective prototype voice agent for hotel concierge using **Indian techno
 
    ```bash
    pip install -r requirements.txt
-   # or: pip install "pipecat-ai[daily,openai,sarvam]" fastapi "uvicorn[standard]" python-dotenv loguru
+   # or: pip install "pipecat-ai[runner,webrtc,daily,openai,sarvam]" fastapi "uvicorn[standard]" python-dotenv loguru
    ```
 
 3. Copy environment example and set your Sarvam key:
