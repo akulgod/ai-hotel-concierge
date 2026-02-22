@@ -1,0 +1,30 @@
+"""Language heuristics used for TTS target selection."""
+
+
+def detect_target_language_code(text: str) -> str:
+    """Detect likely language from script and map to Sarvam TTS target_language_code."""
+    if not text:
+        return "en-IN"
+
+    for ch in text:
+        code = ord(ch)
+        if 0x0980 <= code <= 0x09FF:  # Bengali
+            return "bn-IN"
+        if 0x0A00 <= code <= 0x0A7F:  # Gurmukhi (Punjabi)
+            return "pa-IN"
+        if 0x0A80 <= code <= 0x0AFF:  # Gujarati
+            return "gu-IN"
+        if 0x0B00 <= code <= 0x0B7F:  # Odia
+            return "od-IN"
+        if 0x0B80 <= code <= 0x0BFF:  # Tamil
+            return "ta-IN"
+        if 0x0C00 <= code <= 0x0C7F:  # Telugu
+            return "te-IN"
+        if 0x0C80 <= code <= 0x0CFF:  # Kannada
+            return "kn-IN"
+        if 0x0D00 <= code <= 0x0D7F:  # Malayalam
+            return "ml-IN"
+        if 0x0900 <= code <= 0x097F:  # Devanagari (Hindi/Marathi)
+            return "hi-IN"
+
+    return "en-IN"

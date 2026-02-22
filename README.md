@@ -7,7 +7,7 @@ A cost-effective prototype voice agent for hotel concierge using **Indian techno
 - **Voice**: Sarvam Saaras (STT), Bulbul (TTS), Sarvam-M (LLM) — all Indian, with free-tier options.
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
 - **Facts**: All answers are limited to `hotel-facts.json`. Unknown questions trigger a manager callback; tool-calling is used when the selected LLM model supports it.
-- **Recording**: Each call is stored under `recordings/<call_id>/` with `transcript.json` and `audio.wav` for training.
+- **Recording**: Each call is stored under `recordings/DD-MM-YY/<customer_name>/<room_number>/` with files named `<call_id>-transcript.json` and `<call_id>-audio.wav`.
 
 ## Prerequisites
 
@@ -66,9 +66,9 @@ uvicorn server:app --reload --port 8000
 ## Callbacks and recordings
 
 - **Manager callbacks**: When the agent doesn’t know an answer, it says a manager will call back. With tool-capable models (`sarvam-30b`/`sarvam-105b`) it calls `schedule_manager_callback`; otherwise it uses a callback phrase fallback and still appends to `data/callback_requests.json` (no outbound call or calendar in this prototype).
-- **Recordings**: Each session is saved under `recordings/<call_id>/`:
-  - `transcript.json`: Conversation turns (user and assistant) with timestamps.
-  - `audio.wav`: Full call audio (both parties).
+- **Recordings**: Each session is saved under `recordings/DD-MM-YY/<customer_name>/<room_number>/`:
+  - `<call_id>-transcript.json`: Conversation turns (user and assistant) with timestamps.
+  - `<call_id>-audio.wav`: Full call audio (both parties).
 
 Recordings are stored **locally for training and analysis**. Handle them according to your data and privacy policy.
 
@@ -86,7 +86,14 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 
 ## Project layout
 
-- `bot.py` — Pipecat pipeline (Sarvam STT/TTS/LLM, Daily transport, facts, callback tool, recording).
+- `ai_hotel_concierge/runtime.py` — Main Pipecat runtime orchestration (pipeline, events, callback flow).
+- `ai_hotel_concierge/facts_prompt.py` — Facts loading and strict system prompt rendering.
+- `ai_hotel_concierge/callbacks.py` — Callback persistence and callback intent helpers.
+- `ai_hotel_concierge/call_context.py` — Call ID and participant metadata extraction.
+- `ai_hotel_concierge/recordings.py` — Transcript/audio write helpers.
+- `ai_hotel_concierge/sarvam_runtime.py` — Sarvam STT/TTS runtime factories and settings helpers.
+- `ai_hotel_concierge/sarvam_llm.py` — Sarvam OpenAI-compatible LLM factory helpers.
+- `bot.py` — Thin compatibility entrypoint for running the bot (`uv run bot.py`, `python bot.py`).
 - `server.py` — Minimal FastAPI app (optional info page).
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).
 - `data/callback_requests.json` — Appended callback requests (created at runtime).
