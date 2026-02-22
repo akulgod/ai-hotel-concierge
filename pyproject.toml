@@ -1,0 +1,30 @@
+[project]
+name = "ai-hotel-concierge"
+version = "0.1.0"
+description = "AI voice agent prototype for hotel concierge using Sarvam STT/TTS/LLM and Daily.co WebRTC"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "pipecat-ai[daily,openai,sarvam]",
+    "fastapi",
+    "uvicorn[standard]",
+    "python-dotenv",
+    "loguru",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

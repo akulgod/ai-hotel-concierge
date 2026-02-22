@@ -1,0 +1,37 @@
+{
+  "hotel": {
+    "name": "The Grand Heritage",
+    "address": "123 MG Road, Bangalore 560001",
+    "phone": "+91-80-12345678",
+    "email": "frontdesk@grandheritage.com",
+    "star_rating": 5,
+    "description": "A luxury heritage hotel in the heart of Bangalore."
+  },
+  "check_in_out": {
+    "check_in_time": "2:00 PM",
+    "check_out_time": "11:00 AM",
+    "early_check_in": "Subject to availability; may incur extra charge.",
+    "late_check_out": "Until 2:00 PM on request; extra charge may apply after 11:00 AM."
+  },
+  "amenities": {
+    "wifi": "Complimentary high-speed WiFi in all rooms and public areas.",
+    "pool": "Rooftop infinity pool open 6:00 AM to 10:00 PM.",
+    "gym": "24-hour fitness centre on the first floor.",
+    "spa": "Spa open 9:00 AM to 9:00 PM; advance booking recommended.",
+    "parking": "Complimentary valet parking for guests.",
+    "business_centre": "Open 24 hours; printing and meeting rooms available."
+  },
+  "dining": {
+    "breakfast": "6:30 AM to 10:30 AM in the Garden Café.",
+    "lunch": "12:00 PM to 3:00 PM in the main restaurant.",
+    "dinner": "7:00 PM to 11:00 PM in the main restaurant.",
+    "room_service": "24-hour room service available.",
+    "restaurant_names": ["Garden Café", "The Heritage Grill", "Lobby Lounge"]
+  },
+  "policies": {
+    "cancellation": "Free cancellation until 24 hours before check-in; later cancellations may incur one night charge.",
+    "pets": "Small pets allowed with prior notice; fee may apply.",
+    "smoking": "Non-smoking rooms only; designated smoking area on the terrace.",
+    "children": "Children welcome; extra bed available on request."
+  }
+}
