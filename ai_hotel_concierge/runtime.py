@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from typing import Any
 
@@ -34,26 +36,21 @@ from ai_hotel_concierge.call_context import (
     extract_participant_metadata,
     resolve_call_id,
 )
-from ai_hotel_concierge.callbacks import (
-    append_callback_request,
-    assistant_requested_callback,
-    assistant_signals_unhandled_request,
-    user_requested_manager_callback,
-)
+from ai_hotel_concierge.callback_intent import classify_callback_intent
+from ai_hotel_concierge.callbacks import append_callback_request
 from ai_hotel_concierge.facts_prompt import build_concierge_system_prompt, load_hotel_facts
 from ai_hotel_concierge.language import detect_target_language_code
+from ai_hotel_concierge.openai_llm import (
+    create_openai_llm_service,
+    openai_model_supports_tool_calling,
+    resolve_openai_llm_model,
+)
 from ai_hotel_concierge.paths import CALLBACK_REQUESTS_PATH, ensure_runtime_dirs
 from ai_hotel_concierge.recordings import normalize_timestamp, persist_call_recording
-from ai_hotel_concierge.sarvam_llm import (
-    create_sarvam_llm_service,
-    resolve_sarvam_llm_model,
-    sarvam_model_supports_tool_calling,
-)
 from ai_hotel_concierge.sarvam_runtime import (
     choose_session_tts_speaker,
     create_sarvam_stt_service,
     create_sarvam_tts_service,
-    get_sarvam_headers,
     resolve_sarvam_tts_model,
 )
 
@@ -66,17 +63,21 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     sarvam_key = os.getenv("SARVAM_API_KEY")
     if not sarvam_key:
         raise ValueError("SARVAM_API_KEY is required (set in .env)")
+    openai_key = os.getenv("OPENAI_API_KEY")
+    if not openai_key:
+        raise ValueError("OPENAI_API_KEY is required (set in .env)")
 
     ensure_runtime_dirs()
-    llm_model = resolve_sarvam_llm_model()
-    tool_calling_enabled = sarvam_model_supports_tool_calling(llm_model)
+    llm_model = resolve_openai_llm_model()
+    tool_calling_enabled = openai_model_supports_tool_calling(llm_model)
     facts = load_hotel_facts()
     system_content = build_concierge_system_prompt(facts, tool_calling_enabled=tool_calling_enabled)
     logger.info(
-        "Using Sarvam LLM model '{}' (tool_calling_enabled={})",
+        "Using OpenAI LLM model '{}' (tool_calling_enabled={})",
         llm_model,
         tool_calling_enabled,
     )
+    logger.info("LLM MODEL: {}", llm_model.upper())
 
     stt = create_sarvam_stt_service(api_key=sarvam_key)
     tts_model = resolve_sarvam_tts_model()
@@ -87,11 +88,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         voice_id=selected_speaker,
         target_language_code="en-IN",
     )
-    llm = create_sarvam_llm_service(
-        api_key=sarvam_key,
-        default_headers=get_sarvam_headers(),
-        model=llm_model,
-    )
+    llm = create_openai_llm_service(api_key=openai_key, model=llm_model)
 
     call_id = resolve_call_id(transport, runner_args)
     participant_context: ParticipantContext = extract_participant_metadata(transport, runner_args)
@@ -102,8 +99,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     session_closed = False
     last_user_query = ""
     callback_logged_for_last_query = False
-    user_requested_callback_for_last_query = False
     empty_response_retry_for_last_query = False
+    callback_recovery_retry_for_last_query = False
     logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
 
     async def schedule_manager_callback_handler(params: FunctionCallParams) -> None:
@@ -147,7 +144,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         schedule_callback_schema = FunctionSchema(
             name="schedule_manager_callback",
             description=(
-                "Schedule a manager to call the guest back when the question is not covered by hotel facts."
+                "Schedule a manager to call the guest back when the question is not "
+                "covered by hotel facts."
             ),
             properties={
                 "guest_name": {
@@ -169,8 +167,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         llm.register_function("schedule_manager_callback", schedule_manager_callback_handler)
     else:
         logger.warning(
-            "Model '{}' does not support tool calling. Running without tools and using callback "
-            "phrase detection fallback.",
+            "Model '{}' does not support tool calling. Running without callback tool registration.",
             llm_model,
         )
 
@@ -213,8 +210,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         nonlocal callback_logged_for_last_query
         nonlocal current_tts_language
         nonlocal last_user_query
-        nonlocal user_requested_callback_for_last_query
         nonlocal empty_response_retry_for_last_query
+        nonlocal callback_recovery_retry_for_last_query
 
         detected_language = detect_target_language_code(message.content)
         if detected_language != current_tts_language:
@@ -226,8 +223,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 
         last_user_query = message.content or ""
         callback_logged_for_last_query = False
-        user_requested_callback_for_last_query = user_requested_manager_callback(last_user_query)
         empty_response_retry_for_last_query = False
+        callback_recovery_retry_for_last_query = False
         transcript_turns.append(
             {
                 "role": "user",
@@ -238,8 +235,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(aggregator, message: AssistantTurnStoppedMessage):
-        nonlocal callback_logged_for_last_query, user_requested_callback_for_last_query
+        nonlocal callback_logged_for_last_query
         nonlocal empty_response_retry_for_last_query
+        nonlocal callback_recovery_retry_for_last_query
 
         assistant_text = (message.content or "").strip()
 
@@ -261,51 +259,72 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 {
                     "role": "user",
                     "content": (
-                        "Your previous response was empty. Respond now to the guest's last question. "
-                        "If it is unsupported, clearly say no and say exactly: A manager will call you back."
+                        "Your previous response was empty. "
+                        "Respond now to the guest's last question. "
+                        "If it is unsupported, clearly say no and say exactly: "
+                        "A manager will call you back."
                     ),
                 }
             )
             await task.queue_frames([LLMRunFrame()])
             return
 
-        should_write_fallback_callback = (
-            not callback_logged_for_last_query
-            and last_user_query
-            and (
-                user_requested_callback_for_last_query
-                or assistant_requested_callback(assistant_text)
-                or assistant_signals_unhandled_request(assistant_text)
-                or (assistant_text == "" and empty_response_retry_for_last_query)
-            )
+        should_run_intent_check = (
+            not callback_logged_for_last_query and bool(last_user_query.strip())
         )
+        if not should_run_intent_check:
+            return
 
-        if should_write_fallback_callback:
-            fallback_reason = (
-                "user explicitly requested manager callback"
-                if user_requested_callback_for_last_query
-                else (
-                    "assistant empty response"
-                    if assistant_text == ""
-                    else "assistant callback/unsupported phrase detection"
-                )
-            )
+        callback_intent = await asyncio.to_thread(
+            classify_callback_intent,
+            api_key=openai_key,
+            model=llm_model,
+            facts=facts,
+            latest_user_query=last_user_query,
+            latest_assistant_response=assistant_text,
+            participant_name=participant_context["participant_name"] or "Guest",
+        )
+        if callback_intent["marker"] != "CALLBACK_REQUIRED":
+            return
+
+        if tool_calling_enabled and not callback_recovery_retry_for_last_query:
+            callback_recovery_retry_for_last_query = True
             logger.info(
-                "Fallback callback persistence triggered: call_id={} reason={} topic={}",
+                "Callback required but tool call was missing; issuing one recovery retry "
+                "for call_id={}",
                 call_id,
-                fallback_reason,
-                last_user_query.strip(),
             )
-            append_callback_request(
-                call_id=call_id,
-                participant_id=participant_context["participant_id"],
-                participant_name=participant_context["participant_name"],
-                from_number=participant_context["from_number"],
-                guest_name=participant_context["participant_name"] or "Guest",
-                topic=last_user_query,
-                preferred_time_or_note="",
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "You must now call the schedule_manager_callback tool. "
+                        f"Use guest_name={json.dumps(callback_intent['guest_name'])}, "
+                        f"topic={json.dumps(callback_intent['topic'])}, "
+                        "preferred_time_or_note="
+                        f"{json.dumps(callback_intent['preferred_time_or_note'])}. "
+                        "After tool call, reply briefly that a manager will call back."
+                    ),
+                }
             )
-            callback_logged_for_last_query = True
+            await task.queue_frames([LLMRunFrame()])
+            return
+
+        logger.info(
+            "Persisting callback from LLM intent fallback: call_id={} topic={}",
+            call_id,
+            callback_intent["topic"].strip(),
+        )
+        append_callback_request(
+            call_id=call_id,
+            participant_id=participant_context["participant_id"],
+            participant_name=participant_context["participant_name"],
+            from_number=participant_context["from_number"],
+            guest_name=callback_intent["guest_name"] or "Guest",
+            topic=callback_intent["topic"] or last_user_query,
+            preferred_time_or_note=callback_intent["preferred_time_or_note"],
+        )
+        callback_logged_for_last_query = True
 
     @audiobuffer.event_handler("on_audio_data")
     async def on_audio_data(buffer, audio, sample_rate, num_channels):

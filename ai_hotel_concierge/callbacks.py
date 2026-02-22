@@ -1,4 +1,4 @@
-"""Callback request persistence and callback intent helpers."""
+"""Callback request persistence helpers."""
 
 from __future__ import annotations
 
@@ -71,54 +71,3 @@ def append_callback_request(
         json.dump(existing, f, indent=2)
 
     logger.info("Manager callback persisted to {} (total_requests={})", path, len(existing))
-
-
-def assistant_requested_callback(text: str) -> bool:
-    lowered = (text or "").lower()
-    indicators = (
-        "a manager will call you back",
-        "manager will call",
-        "manager can call",
-        "call you back",
-        "callback",
-        "call back",
-        "[callback_required]",
-        "callback required",
-        "not covered in facts",
-        "not covered by facts",
-    )
-    return any(indicator in lowered for indicator in indicators)
-
-
-def user_requested_manager_callback(text: str) -> bool:
-    lowered = (text or "").lower()
-    indicators = (
-        "manager callback",
-        "callback",
-        "call back",
-        "call me back",
-        "manager call",
-        "manager to call",
-        "speak to manager",
-        "talk to manager",
-    )
-    return any(indicator in lowered for indicator in indicators)
-
-
-def assistant_signals_unhandled_request(text: str) -> bool:
-    """Detect likely unsupported-request language even without explicit callback phrase."""
-    lowered = (text or "").lower()
-    indicators = (
-        "cannot",
-        "can't",
-        "unable",
-        "do not have",
-        "don't have",
-        "not available",
-        "not listed in the facts",
-        "not in the facts",
-        "i'm sorry, i don't",
-        "sorry, i don't",
-        "i cannot do that",
-    )
-    return any(indicator in lowered for indicator in indicators)

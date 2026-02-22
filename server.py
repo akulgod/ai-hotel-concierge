@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 
 app = FastAPI(
     title="Hotel Concierge Voice Agent",
-    description="Prototype AI voice concierge using Sarvam and Daily.co",
+    description="Prototype AI voice concierge using Sarvam STT/TTS, OpenAI LLM, and Daily.co",
 )
 
 
@@ -27,8 +27,10 @@ async def root():
     <h1>Hotel Concierge Voice Agent</h1>
     <p>To talk to the concierge, run the voice agent and open the client URL:</p>
     <pre>uv run bot.py</pre>
-    <p>Then open the URL shown (e.g. <code>http://localhost:7860/client</code>) in your browser and click Connect.</p>
-    <p>Requires <code>SARVAM_API_KEY</code> in <code>.env</code>.</p>
+    <p>Then open the URL shown (e.g. <code>http://localhost:7860/client</code>)
+    in your browser and click Connect.</p>
+    <p>Requires <code>SARVAM_API_KEY</code> and <code>OPENAI_API_KEY</code>
+    in <code>.env</code>.</p>
     </body>
     </html>
     """

@@ -34,7 +34,8 @@ def load_system_prompt_template(path: Path = SYSTEM_PROMPT_TEMPLATE_PATH) -> str
 
     if "{{FACTS_JSON}}" not in template or "{{CALLBACK_INSTRUCTION}}" not in template:
         raise ValueError(
-            "System prompt template must include {{FACTS_JSON}} and {{CALLBACK_INSTRUCTION}} placeholders."
+            "System prompt template must include {{FACTS_JSON}} and "
+            "{{CALLBACK_INSTRUCTION}} placeholders."
         )
 
     return template
@@ -44,9 +45,10 @@ def build_concierge_system_prompt(facts: dict[str, Any], tool_calling_enabled: b
     facts_text = json.dumps(facts, indent=2, ensure_ascii=False)
     callback_instruction = (
         "Say a brief polite no if needed, then clearly say a manager will call them back. "
-        "After that, call the schedule_manager_callback tool with the guest's name "
-        "(if they gave it), the topic they asked about, and any preferred time or note they "
-        "mentioned."
+        "Then call the schedule_manager_callback tool exactly once in the same user turn. "
+        "Set guest_name, topic, and preferred_time_or_note only from the guest's words. "
+        "Use Guest if no name was provided and use an empty string if no preferred time or note "
+        "was provided. Never skip this tool call when callback is required."
         if tool_calling_enabled
         else "Say a brief polite no if needed, then clearly say a manager will call them back and "
         "ask for their name and preferred callback time."
