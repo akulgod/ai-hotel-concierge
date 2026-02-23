@@ -83,9 +83,13 @@ def classify_callback_intent(
         with urlopen(request, timeout=20) as response:
             raw_response = response.read().decode("utf-8")
     except URLError as exc:
-        logger.warning("Callback intent classification failed for transport reason: {}", exc)
+        logger.warning(
+            "Callback intent classification failed for transport reason; "
+            "skipping callback enforcement for this turn: {}",
+            exc,
+        )
         return {
-            "marker": "CALLBACK_REQUIRED",
+            "marker": "NO_CALLBACK",
             "guest_name": participant_name or "Guest",
             "topic": latest_user_query.strip(),
             "preferred_time_or_note": "",
@@ -100,8 +104,11 @@ def classify_callback_intent(
         )
         parsed = json.loads(content)
     except (json.JSONDecodeError, IndexError, TypeError):
-        logger.warning("Callback intent classification returned non-JSON payload")
-        parsed = {"marker": "CALLBACK_REQUIRED"}
+        logger.warning(
+            "Callback intent classification returned non-JSON payload; "
+            "skipping callback enforcement for this turn"
+        )
+        parsed = {"marker": "NO_CALLBACK"}
 
     guest_name = _to_string(parsed.get("guest_name"), participant_name or "Guest") or "Guest"
     topic = _to_string(parsed.get("topic"), latest_user_query.strip())
