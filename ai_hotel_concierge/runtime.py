@@ -36,16 +36,22 @@ from ai_hotel_concierge.call_context import (
     extract_participant_metadata,
     resolve_call_id,
 )
+from ai_hotel_concierge.call_details import append_call_details
 from ai_hotel_concierge.callback_intent import classify_callback_intent
 from ai_hotel_concierge.callbacks import append_callback_request
 from ai_hotel_concierge.facts_prompt import build_concierge_system_prompt, load_hotel_facts
+from ai_hotel_concierge.guest_profile import GuestProfile, resolve_guest_profile
 from ai_hotel_concierge.language import detect_target_language_code
 from ai_hotel_concierge.openai_llm import (
     create_openai_llm_service,
     openai_model_supports_tool_calling,
     resolve_openai_llm_model,
 )
-from ai_hotel_concierge.paths import CALLBACK_REQUESTS_PATH, ensure_runtime_dirs
+from ai_hotel_concierge.paths import (
+    CALLBACK_REQUESTS_PATH,
+    DEFAULT_CALL_START_PROFILE_PATH,
+    ensure_runtime_dirs,
+)
 from ai_hotel_concierge.recordings import normalize_timestamp, persist_call_recording
 from ai_hotel_concierge.sarvam_runtime import (
     choose_session_tts_speaker,
@@ -53,6 +59,33 @@ from ai_hotel_concierge.sarvam_runtime import (
     create_sarvam_tts_service,
     resolve_sarvam_tts_model,
 )
+
+
+def _latest_turn_content(transcript_turns: list[dict[str, Any]], role: str) -> str:
+    for turn in reversed(transcript_turns):
+        if turn.get("role") != role:
+            continue
+        content = str(turn.get("content") or "").strip()
+        if content:
+            return content
+    return ""
+
+
+def _build_effective_guest_context(
+    participant_context: ParticipantContext, guest_profile: GuestProfile | None
+) -> tuple[str, str, list[str]]:
+    profile = guest_profile or {}
+    profile_guest_name = str(profile.get("guest_name", "")).strip()
+    profile_room_number = str(profile.get("room_number", "")).strip()
+    likes = [
+        like.strip()
+        for like in profile.get("likes", [])
+        if isinstance(like, str) and like.strip()
+    ]
+
+    guest_name = profile_guest_name or participant_context["participant_name"].strip() or "Guest"
+    room_number = profile_room_number or participant_context["room_number"].strip() or "unknown-room"
+    return guest_name, room_number, likes
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> None:
@@ -66,6 +99,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     openai_key = os.getenv("OPENAI_API_KEY")
     if not openai_key:
         raise ValueError("OPENAI_API_KEY is required (set in .env)")
+    call_start_profile_path = os.getenv(
+        "CALL_START_GUEST_PROFILE_PATH", str(DEFAULT_CALL_START_PROFILE_PATH)
+    )
 
     ensure_runtime_dirs()
     llm_model = resolve_openai_llm_model()
@@ -99,12 +135,15 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     session_closed = False
     last_user_query = ""
     callback_logged_for_last_query = False
+    callback_requested_for_call = False
     empty_response_retry_for_last_query = False
     callback_recovery_retry_for_last_query = False
+    resolved_guest_profile: GuestProfile | None = None
     logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
 
     async def schedule_manager_callback_handler(params: FunctionCallParams) -> None:
         nonlocal callback_logged_for_last_query
+        nonlocal callback_requested_for_call
         args = params.arguments
         guest_name = args.get("guest_name", "Guest")
         topic = args.get("topic", "")
@@ -132,6 +171,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             preferred_time_or_note=preferred_time_or_note,
         )
         callback_logged_for_last_query = True
+        callback_requested_for_call = True
         await params.result_callback(
             {
                 "scheduled": True,
@@ -236,6 +276,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(aggregator, message: AssistantTurnStoppedMessage):
         nonlocal callback_logged_for_last_query
+        nonlocal callback_requested_for_call
         nonlocal empty_response_retry_for_last_query
         nonlocal callback_recovery_retry_for_last_query
 
@@ -325,6 +366,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             preferred_time_or_note=callback_intent["preferred_time_or_note"],
         )
         callback_logged_for_last_query = True
+        callback_requested_for_call = True
 
     @audiobuffer.event_handler("on_audio_data")
     async def on_audio_data(buffer, audio, sample_rate, num_channels):
@@ -335,13 +377,42 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
+        nonlocal resolved_guest_profile
         participant_context.update(extract_participant_metadata(transport, runner_args, client))
+        resolved_guest_profile = resolve_guest_profile(
+            call_start_body=getattr(runner_args, "body", {}),
+            fallback_path=call_start_profile_path,
+        )
+        effective_guest_name, effective_room_number, effective_likes = _build_effective_guest_context(
+            participant_context, resolved_guest_profile
+        )
+        if not participant_context["participant_name"] and effective_guest_name != "Guest":
+            participant_context["participant_name"] = effective_guest_name
+        if not participant_context["room_number"] and effective_room_number != "unknown-room":
+            participant_context["room_number"] = effective_room_number
         logger.info(
             "Client connected: participant_id={} participant_name={} from_number={} room_number={}",
             participant_context["participant_id"],
             participant_context["participant_name"] or "-",
             participant_context["from_number"] or "-",
             participant_context["room_number"] or "-",
+        )
+        personalization_profile = {
+            "room_number": effective_room_number,
+            "guest_name": effective_guest_name,
+            "likes": effective_likes,
+        }
+        messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Call-start guest profile for personalization only (not factual authority): "
+                    f"{json.dumps(personalization_profile, ensure_ascii=False)}. "
+                    "Use this only to tailor tone and recommendations already covered by FACTS. "
+                    "Do not invent details not present in FACTS. "
+                    "If the request is unsupported, follow callback workflow."
+                ),
+            }
         )
         await audiobuffer.start_recording()
         messages.append(
@@ -371,6 +442,17 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             audio_params=audio_params,
             participant_name=participant_context["participant_name"] or "Guest",
             room_number=participant_context["room_number"] or "unknown-room",
+        )
+        effective_guest_name, effective_room_number, _ = _build_effective_guest_context(
+            participant_context, resolved_guest_profile
+        )
+        append_call_details(
+            room_number=effective_room_number,
+            guest_name=effective_guest_name,
+            query=_latest_turn_content(transcript_turns, "user"),
+            resolution_provided=_latest_turn_content(transcript_turns, "assistant"),
+            callback_requested=callback_requested_for_call,
+            transcript=list(transcript_turns),
         )
 
     runner = PipelineRunner(handle_sigint=runner_args.handle_sigint)
