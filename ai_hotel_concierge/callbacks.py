@@ -18,31 +18,34 @@ class CallbackRequestRecord(TypedDict):
     participant_name: str
     from_number: str
     guest_name: str
-    topic: str
-    preferred_time_or_note: str
+    topics: list[str]
+    requested_by_guest: bool
+    critical_unresolved: bool
     timestamp: str
 
 
-def append_callback_request(
+def append_aggregated_callback_request(
     *,
     call_id: str,
     participant_id: str,
     participant_name: str,
     from_number: str,
     guest_name: str,
-    topic: str,
-    preferred_time_or_note: str,
+    topics: list[str],
+    requested_by_guest: bool,
+    critical_unresolved: bool,
     path: Path = CALLBACK_REQUESTS_PATH,
 ) -> None:
     ensure_runtime_dirs()
     logger.info(
-        "Scheduling manager callback: call_id={} participant_id={} guest_name={} topic={} "
-        "preferred_time_or_note={}",
+        "Scheduling aggregated manager callback: call_id={} participant_id={} guest_name={} "
+        "topics_count={} requested_by_guest={} critical_unresolved={}",
         call_id,
         participant_id or "-",
         guest_name or "Guest",
-        (topic or "-").strip(),
-        (preferred_time_or_note or "-").strip(),
+        len(topics),
+        requested_by_guest,
+        critical_unresolved,
     )
 
     record: CallbackRequestRecord = {
@@ -51,8 +54,9 @@ def append_callback_request(
         "participant_name": participant_name,
         "from_number": from_number,
         "guest_name": guest_name,
-        "topic": topic,
-        "preferred_time_or_note": preferred_time_or_note,
+        "topics": list(topics),
+        "requested_by_guest": requested_by_guest,
+        "critical_unresolved": critical_unresolved,
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -70,4 +74,6 @@ def append_callback_request(
     with open(path, "w", encoding="utf-8") as f:
         json.dump(existing, f, indent=2)
 
-    logger.info("Manager callback persisted to {} (total_requests={})", path, len(existing))
+    logger.info(
+        "Aggregated manager callback persisted to {} (total_requests={})", path, len(existing)
+    )

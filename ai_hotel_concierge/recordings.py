@@ -36,6 +36,10 @@ def persist_call_recording(
     audio_params: dict[str, Any],
     participant_name: str,
     room_number: str,
+    query: str,
+    resolution_provided: str,
+    callback_requested: bool,
+    callback_topics: Sequence[str],
     recordings_dir: Path = RECORDINGS_DIR,
 ) -> None:
     ensure_runtime_dirs()
@@ -46,10 +50,20 @@ def persist_call_recording(
     call_dir = recordings_dir / date_bucket / customer_bucket / room_bucket
     call_dir.mkdir(parents=True, exist_ok=True)
 
-    transcript_path = call_dir / f"{call_id}-transcript.json"
-    with open(transcript_path, "w", encoding="utf-8") as f:
-        json.dump(list(transcript_turns), f, indent=2, ensure_ascii=False)
-    logger.info("Wrote transcript to {}", transcript_path)
+    session_payload = {
+        "time": datetime.utcnow().isoformat() + "Z",
+        "room number": room_number,
+        "guest name": participant_name,
+        "query": query,
+        "resolution provided": resolution_provided,
+        "callback requested": bool(callback_requested),
+        "callback topics": [str(topic).strip() for topic in callback_topics if str(topic).strip()],
+        "transcript": list(transcript_turns),
+    }
+    session_path = call_dir / f"{call_id}-session.json"
+    with open(session_path, "w", encoding="utf-8") as f:
+        json.dump(session_payload, f, indent=2, ensure_ascii=False)
+    logger.info("Wrote call session to {}", session_path)
 
     if audio_chunks and audio_params:
         sample_rate = audio_params.get("sample_rate", 24000)

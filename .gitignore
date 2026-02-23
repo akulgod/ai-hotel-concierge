@@ -10,7 +10,6 @@ recordings/
 # Callback data runtime artifacts (canonical + legacy non-canonical paths)
 /data/callback_requests.json
 /callback_requests.json
-/data/call_details.json
 
 # Python
 __pycache__/

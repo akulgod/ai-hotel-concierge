@@ -1,13 +1,14 @@
 # AI Hotel Concierge Voice Agent (Prototype)
 
-A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** for STT/TTS, **OpenAI GPT models** for LLM, and **Daily.co WebRTC** (free tier) for voice calls. The agent answers only from a local facts file, schedules manager callbacks when it doesn’t know something, and records all calls and transcripts locally for training.
+A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** for STT/TTS, **OpenAI GPT models** for LLM, and **Daily.co WebRTC** (free tier) for voice calls. The agent answers only from a local facts file, escalates manager callbacks only when needed, and records call sessions locally for training.
 
 ## Features
 
 - **Voice**: Sarvam Saaras (STT), Bulbul (TTS), OpenAI `gpt-4.1` (LLM).
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
-- **Facts**: All answers are limited to `hotel-facts.json`. Unknown questions trigger a manager callback; tool-calling is used when the selected LLM model supports it.
-- **Recording**: Each call is stored under `recordings/DD-MM-YY/<customer_name>/<room_number>/` with files named `<call_id>-transcript.json` and `<call_id>-audio.wav`.
+- **Facts**: All answers are limited to `hotel-facts.json`.
+- **Manager escalation**: Callback is queued only for explicit manager requests or unresolved critical issues (access/lockout, safety, medical urgency, payment/billing blockers).
+- **Recording**: Each call is stored under `recordings/DD-MM-YY/<customer_name>/<room_number>/` with files named `<call_id>-session.json` and `<call_id>-audio.wav`.
 
 ## Prerequisites
 
@@ -72,21 +73,21 @@ uvicorn server:app --reload --port 8000
 
 ## Callbacks and recordings
 
-- **Manager callbacks**: For unsupported requests, the LLM is instructed to call `schedule_manager_callback`. If a tool call is missed, the app runs an internal LLM callback-intent check and performs one retry before persisting callback details as a fallback (no outbound call or calendar in this prototype).
+- **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list.
 - **Call-start guest profile**: At call start, the runtime reads a guest profile JSON with
   `room number`, `guest name`, and `likes` (payload-first, then optional fallback profile file).
   The profile is injected into LLM context for personalization only and does not override facts.
 - **Recordings**: Each session is saved under `recordings/DD-MM-YY/<customer_name>/<room_number>/`:
-  - `<call_id>-transcript.json`: Conversation turns (user and assistant) with timestamps.
+  - `<call_id>-session.json`: Unified call record with:
+    - `time`
+    - `room number`
+    - `guest name`
+    - `query` (call-level summary)
+    - `resolution provided` (call-level summary)
+    - `callback requested` (boolean)
+    - `callback topics` (array)
+    - `transcript` (full turn-by-turn transcript)
   - `<call_id>-audio.wav`: Full call audio (both parties).
-- **Per-call details log**: `data/call_details.json` stores one record per call with:
-  - `time`
-  - `room number`
-  - `guest name`
-  - `query` (latest user turn)
-  - `resolution provided` (latest assistant turn)
-  - `callback requested` (boolean)
-  - `transcript` (full in-memory call transcript)
 
 Recordings are stored **locally for training and analysis**. Handle them according to your data and privacy policy.
 
@@ -107,9 +108,9 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `ai_hotel_concierge/runtime.py` — Main Pipecat runtime orchestration (pipeline, events, callback flow).
 - `ai_hotel_concierge/facts_prompt.py` — Facts loading and strict system prompt rendering.
 - `ai_hotel_concierge/callbacks.py` — Callback persistence helpers.
-- `ai_hotel_concierge/call_details.py` — Per-call details persistence helpers.
+- `ai_hotel_concierge/call_summary.py` — Call-level summary generation helpers.
 - `ai_hotel_concierge/call_context.py` — Call ID and participant metadata extraction.
-- `ai_hotel_concierge/recordings.py` — Transcript/audio write helpers.
+- `ai_hotel_concierge/recordings.py` — Unified session JSON + audio write helpers.
 - `ai_hotel_concierge/guest_profile.py` — Guest profile parsing and fallback loading helpers.
 - `ai_hotel_concierge/sarvam_runtime.py` — Sarvam STT/TTS runtime factories and settings helpers.
 - `ai_hotel_concierge/openai_llm.py` — OpenAI LLM factory helpers and model/sampling resolution.
@@ -119,5 +120,4 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `server.py` — Minimal FastAPI app (optional info page).
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).
 - `data/callback_requests.json` — Appended callback requests (created at runtime).
-- `data/call_details.json` — Appended per-call summary + transcript records (created at runtime).
-- `recordings/` — Per-call transcripts and audio (gitignored).
+- `recordings/` — Per-call session JSON and audio (gitignored).

@@ -17,6 +17,9 @@ class CallbackIntent(TypedDict):
     guest_name: str
     topic: str
     preferred_time_or_note: str
+    requested_by_guest: bool
+    is_critical_unresolved: bool
+    cancel_callback: bool
 
 
 def _normalize_marker(value: str | None) -> CallbackMarker:
@@ -27,6 +30,18 @@ def _normalize_marker(value: str | None) -> CallbackMarker:
 def _to_string(value: Any, default: str = "") -> str:
     if isinstance(value, str):
         return value.strip()
+    return default
+
+
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "yes", "1"}:
+            return True
+        if normalized in {"false", "no", "0"}:
+            return False
     return default
 
 
@@ -42,11 +57,14 @@ def classify_callback_intent(
     system_prompt = (
         "Classify whether a hotel concierge manager callback is required for "
         "the latest user query. "
-        "Return JSON only with fields marker, guest_name, topic, preferred_time_or_note. "
+        "Return JSON only with fields marker, guest_name, topic, preferred_time_or_note, "
+        "requested_by_guest, is_critical_unresolved, cancel_callback. "
         "marker must be CALLBACK_REQUIRED or NO_CALLBACK. Choose CALLBACK_REQUIRED when "
-        "the query is not fully covered by FACTS, requests unsupported external "
-        "actions, or explicitly asks for a manager callback. Choose NO_CALLBACK when "
-        "FACTS fully cover the query and no callback is needed."
+        "the guest explicitly asks for a manager callback or when the issue is unresolved "
+        "and critical (access/lockout, safety, medical urgency, payment/billing blocker). "
+        "Choose NO_CALLBACK for non-critical unsupported requests that can be politely declined "
+        "without manager escalation. Set cancel_callback=true when the guest clearly says they "
+        "do not want a manager callback anymore."
     )
     payload = {
         "model": model,
@@ -93,6 +111,9 @@ def classify_callback_intent(
             "guest_name": participant_name or "Guest",
             "topic": latest_user_query.strip(),
             "preferred_time_or_note": "",
+            "requested_by_guest": False,
+            "is_critical_unresolved": False,
+            "cancel_callback": False,
         }
 
     try:
@@ -115,10 +136,16 @@ def classify_callback_intent(
     topic = topic or latest_user_query.strip()
     preferred_time_or_note = _to_string(parsed.get("preferred_time_or_note"), "")
     marker = _normalize_marker(parsed.get("marker"))
+    requested_by_guest = _to_bool(parsed.get("requested_by_guest"), False)
+    is_critical_unresolved = _to_bool(parsed.get("is_critical_unresolved"), False)
+    cancel_callback = _to_bool(parsed.get("cancel_callback"), False)
 
     return {
         "marker": marker,
         "guest_name": guest_name,
         "topic": topic,
         "preferred_time_or_note": preferred_time_or_note,
+        "requested_by_guest": requested_by_guest,
+        "is_critical_unresolved": is_critical_unresolved,
+        "cancel_callback": cancel_callback,
     }
