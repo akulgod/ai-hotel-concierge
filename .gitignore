@@ -7,8 +7,9 @@ env/
 # Recordings (local training data)
 recordings/
 
-# Callback data (optional: uncomment to ignore)
-# data/callback_requests.json
+    # Callback data runtime artifacts (canonical + legacy non-canonical path)
+/data/callback_requests.json
+/callback_requests.json
 
 # Python
 __pycache__/

@@ -1,18 +1,19 @@
 # AI Hotel Concierge Voice Agent (Prototype)
 
-A cost-effective prototype voice agent for hotel concierge using **Indian technologies** (Sarvam AI for STT, TTS, and LLM) and **Daily.co WebRTC** (free tier) for voice calls. The agent answers only from a local facts file, schedules manager callbacks when it doesn’t know something, and records all calls and transcripts locally for training.
+A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** for STT/TTS, **OpenAI GPT models** for LLM, and **Daily.co WebRTC** (free tier) for voice calls. The agent answers only from a local facts file, schedules manager callbacks when it doesn’t know something, and records all calls and transcripts locally for training.
 
 ## Features
 
-- **Voice**: Sarvam Saaras (STT), Bulbul (TTS), Sarvam-M (LLM) — all Indian, with free-tier options.
+- **Voice**: Sarvam Saaras (STT), Bulbul (TTS), OpenAI `gpt-4.1` (LLM).
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
 - **Facts**: All answers are limited to `hotel-facts.json`. Unknown questions trigger a manager callback; tool-calling is used when the selected LLM model supports it.
-- **Recording**: Each call is stored under `recordings/<call_id>/` with `transcript.json` and `audio.wav` for training.
+- **Recording**: Each call is stored under `recordings/DD-MM-YY/<customer_name>/<room_number>/` with files named `<call_id>-transcript.json` and `<call_id>-audio.wav`.
 
 ## Prerequisites
 
 - **Python 3.10, 3.11, or 3.12** (3.14 is not yet supported by Pipecat dependencies.)
 - **Sarvam API key** from [dashboard.sarvam.ai](https://dashboard.sarvam.ai/).
+- **OpenAI API key** from [platform.openai.com](https://platform.openai.com/).
 
 ## Setup
 
@@ -30,11 +31,11 @@ A cost-effective prototype voice agent for hotel concierge using **Indian techno
    # or: pip install "pipecat-ai[runner,webrtc,daily,sarvam]" fastapi "uvicorn[standard]" python-dotenv loguru
    ```
 
-3. Copy environment example and set your Sarvam key:
+3. Copy environment example and set your keys:
 
    ```bash
    cp .env.example .env
-   # Edit .env and set SARVAM_API_KEY=your_key
+   # Edit .env and set SARVAM_API_KEY and OPENAI_API_KEY
    ```
 
 ## Running the voice agent
@@ -59,26 +60,29 @@ uvicorn server:app --reload --port 8000
 
 - **`hotel-facts.json`**: Edit this file to change hotel name, check-in/out, amenities, dining, and policies. The agent will only answer from these facts.
 - **`.env`**:
-  - `SARVAM_API_KEY` (required): Sarvam API key for STT, TTS, and LLM.
+  - `SARVAM_API_KEY` (required): Sarvam API key for STT and TTS.
+  - `OPENAI_API_KEY` (required): OpenAI API key for LLM generation.
   - `DAILY_API_KEY`: Optional for local runs; auto-provided when using Pipecat Cloud.
-  - `SARVAM_LLM_MODEL`: Optional override for chat model (default: `sarvam-m`; tool calling requires `sarvam-30b` or `sarvam-105b`).
+  - `OPENAI_LLM_MODEL`: Optional override for chat model (default: `gpt-4.1`).
+  - `OPENAI_LLM_TEMPERATURE`: Optional override for temperature (default: `0.7`).
+  - `OPENAI_LLM_TOP_P`: Optional override for top-p (default: `0.95`).
 
 ## Callbacks and recordings
 
-- **Manager callbacks**: When the agent doesn’t know an answer, it says a manager will call back. With tool-capable models (`sarvam-30b`/`sarvam-105b`) it calls `schedule_manager_callback`; otherwise it uses a callback phrase fallback and still appends to `data/callback_requests.json` (no outbound call or calendar in this prototype).
-- **Recordings**: Each session is saved under `recordings/<call_id>/`:
-  - `transcript.json`: Conversation turns (user and assistant) with timestamps.
-  - `audio.wav`: Full call audio (both parties).
+- **Manager callbacks**: For unsupported requests, the LLM is instructed to call `schedule_manager_callback`. If a tool call is missed, the app runs an internal LLM callback-intent check and performs one retry before persisting callback details as a fallback (no outbound call or calendar in this prototype).
+- **Recordings**: Each session is saved under `recordings/DD-MM-YY/<customer_name>/<room_number>/`:
+  - `<call_id>-transcript.json`: Conversation turns (user and assistant) with timestamps.
+  - `<call_id>-audio.wav`: Full call audio (both parties).
 
 Recordings are stored **locally for training and analysis**. Handle them according to your data and privacy policy.
 
 ## Free tier (cost summary)
 
 - **Sarvam STT/TTS**: ₹1,000 free credits on signup.
-- **Sarvam-M LLM**: Free chat completions (60 requests/minute).
+- **OpenAI LLM**: Usage billed per selected OpenAI model.
 - **Daily.co WebRTC**: Free for 1:1 voice sessions on Pipecat Cloud.
 
-Within these limits, the prototype can run at **₹0** cost.
+Total runtime cost now depends on OpenAI model usage plus Sarvam STT/TTS usage.
 
 ## PSTN phone calls (optional)
 
@@ -86,7 +90,16 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 
 ## Project layout
 
-- `bot.py` — Pipecat pipeline (Sarvam STT/TTS/LLM, Daily transport, facts, callback tool, recording).
+- `ai_hotel_concierge/runtime.py` — Main Pipecat runtime orchestration (pipeline, events, callback flow).
+- `ai_hotel_concierge/facts_prompt.py` — Facts loading and strict system prompt rendering.
+- `ai_hotel_concierge/callbacks.py` — Callback persistence helpers.
+- `ai_hotel_concierge/call_context.py` — Call ID and participant metadata extraction.
+- `ai_hotel_concierge/recordings.py` — Transcript/audio write helpers.
+- `ai_hotel_concierge/sarvam_runtime.py` — Sarvam STT/TTS runtime factories and settings helpers.
+- `ai_hotel_concierge/openai_llm.py` — OpenAI LLM factory helpers and model/sampling resolution.
+- `ai_hotel_concierge/callback_intent.py` — Internal LLM-based callback intent classification fallback.
+- `ai_hotel_concierge/sarvam_llm.py` — Compatibility aliases for legacy Sarvam LLM helper imports.
+- `bot.py` — Thin compatibility entrypoint for running the bot (`uv run bot.py`, `python bot.py`).
 - `server.py` — Minimal FastAPI app (optional info page).
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).
 - `data/callback_requests.json` — Appended callback requests (created at runtime).
