@@ -16,7 +16,6 @@ class CallbackIntent(TypedDict):
     marker: CallbackMarker
     guest_name: str
     topic: str
-    preferred_time_or_note: str
     requested_by_guest: bool
     is_critical_unresolved: bool
     cancel_callback: bool
@@ -57,7 +56,7 @@ def classify_callback_intent(
     system_prompt = (
         "Classify whether a hotel concierge manager callback is required for "
         "the latest user query. "
-        "Return JSON only with fields marker, guest_name, topic, preferred_time_or_note, "
+        "Return JSON only with fields marker, guest_name, topic, "
         "requested_by_guest, is_critical_unresolved, cancel_callback. "
         "marker must be CALLBACK_REQUIRED or NO_CALLBACK. Choose CALLBACK_REQUIRED when "
         "the guest explicitly asks for a manager callback or when the issue is unresolved "
@@ -110,7 +109,6 @@ def classify_callback_intent(
             "marker": "NO_CALLBACK",
             "guest_name": participant_name or "Guest",
             "topic": latest_user_query.strip(),
-            "preferred_time_or_note": "",
             "requested_by_guest": False,
             "is_critical_unresolved": False,
             "cancel_callback": False,
@@ -134,7 +132,6 @@ def classify_callback_intent(
     guest_name = _to_string(parsed.get("guest_name"), participant_name or "Guest") or "Guest"
     topic = _to_string(parsed.get("topic"), latest_user_query.strip())
     topic = topic or latest_user_query.strip()
-    preferred_time_or_note = _to_string(parsed.get("preferred_time_or_note"), "")
     marker = _normalize_marker(parsed.get("marker"))
     requested_by_guest = _to_bool(parsed.get("requested_by_guest"), False)
     is_critical_unresolved = _to_bool(parsed.get("is_critical_unresolved"), False)
@@ -144,7 +141,6 @@ def classify_callback_intent(
         "marker": marker,
         "guest_name": guest_name,
         "topic": topic,
-        "preferred_time_or_note": preferred_time_or_note,
         "requested_by_guest": requested_by_guest,
         "is_critical_unresolved": is_critical_unresolved,
         "cancel_callback": cancel_callback,
