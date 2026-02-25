@@ -19,6 +19,12 @@ This file provides guidance for AI assistants working in this repository.
 
 ---
 
+## Scope
+
+Stay strictly within the scope of what's requested. If asked to implement a schema, do NOT make broader code changes, refactor application code, or touch configuration files (`.env`, etc.) unless explicitly asked.
+
+---
+
 ## Repository Layout
 
 ```
@@ -174,6 +180,12 @@ Copy `.env.example` to `.env` and populate the required keys before running.
 
 ---
 
+## Database
+
+**Target database**: PostgreSQL 16. Use Postgres 16-compatible syntax and features only.
+
+---
+
 ## Development Setup
 
 ```bash
@@ -266,7 +278,7 @@ These are **non-negotiable** constraints enforced by project design:
 9. **DB failures must never crash a live call.** All database writes must be wrapped in `try/except` and logged as warnings, never re-raised. If the pool cannot be acquired at startup, set `db_pool = None` and continue with file-only persistence.
 
 10. **`db/schema.sql` is the sole source of truth for the database schema.** Any change to table structure must go through `schema.sql`. Do not alter column lists in repository insert statements without a corresponding change to the DDL.
-    Refer to [`ai_hotel_concierge/db/db-schema.yaml`](ai_hotel_concierge/db/db-schema.yaml) for entity definitions, relationships, field types, and purpose annotations before making any DB-related changes.
+    Refer to [`ai_hotel_concierge/db/db-schema.yml`](ai_hotel_concierge/db/db-schema.yml) for entity definitions, relationships, field types, and purpose annotations before making any DB-related changes.
 
 11. **Never delete files, code, or data.** Claude has no authority to delete anything — files, functions, database records, branches, or any other artifact — regardless of instruction. If removal seems necessary, flag it to the user instead.
 

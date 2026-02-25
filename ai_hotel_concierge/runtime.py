@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from dotenv import load_dotenv
 from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame, TTSUpdateSettingsFrame
+from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
+from pipecat.metrics.metrics import LLMUsageMetricsData
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -36,6 +39,14 @@ from ai_hotel_concierge.call_context import (
 from ai_hotel_concierge.call_summary import summarize_call_needs_and_resolution
 from ai_hotel_concierge.callback_intent import classify_callback_intent
 from ai_hotel_concierge.callbacks import append_aggregated_callback_request
+from ai_hotel_concierge.db.connection import close_pool, get_pool
+from ai_hotel_concierge.db.repository import (
+    insert_call,
+    insert_call_action,
+    insert_call_messages,
+    insert_call_recording,
+    insert_model_invocations,
+)
 from ai_hotel_concierge.facts_prompt import build_concierge_system_prompt, load_hotel_facts
 from ai_hotel_concierge.guest_profile import GuestProfile, resolve_guest_profile
 from ai_hotel_concierge.language import detect_target_language_code
@@ -48,13 +59,31 @@ from ai_hotel_concierge.paths import (
     DEFAULT_CALL_START_PROFILE_PATH,
     ensure_runtime_dirs,
 )
-from ai_hotel_concierge.recordings import normalize_timestamp, persist_call_recording
+from ai_hotel_concierge.recordings import normalize_timestamp, persist_audio_only
 from ai_hotel_concierge.sarvam_runtime import (
     choose_session_tts_speaker,
     create_sarvam_stt_service,
     create_sarvam_tts_service,
     resolve_sarvam_tts_model,
 )
+
+
+class LLMTokenTracker(BaseObserver):
+    """Pipecat observer that accumulates LLM token usage across all turns."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.total_prompt_tokens: int = 0
+        self.total_completion_tokens: int = 0
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        if not isinstance(data.frame, MetricsFrame):
+            return
+        for metric in data.frame.data:
+            if isinstance(metric, LLMUsageMetricsData):
+                usage = metric.value
+                self.total_prompt_tokens += usage.prompt_tokens
+                self.total_completion_tokens += usage.completion_tokens
 
 
 def _append_unique_topic(topics: list[str], topic: str) -> None:
@@ -131,6 +160,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     callback_cancelled_by_guest = False
     empty_response_retry_for_last_query = False
     resolved_guest_profile: GuestProfile | None = None
+    call_start_time: datetime | None = None
+    callback_intent_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+    call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+    llm_token_tracker = LLMTokenTracker()
     logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
 
     messages = [{"role": "system", "content": system_content}]
@@ -166,6 +199,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             enable_usage_metrics=True,
         ),
     )
+    task.add_observer(llm_token_tracker)
 
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message: UserTurnStoppedMessage):
@@ -232,7 +266,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         if not last_user_query.strip():
             return
 
-        callback_intent = await asyncio.to_thread(
+        callback_result = await asyncio.to_thread(
             classify_callback_intent,
             api_key=openai_key,
             model=llm_model,
@@ -241,6 +275,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             latest_assistant_response=assistant_text,
             participant_name=participant_context["participant_name"] or "Guest",
         )
+        callback_intent = callback_result["intent"]
+        intent_usage = callback_result["token_usage"]
+        callback_intent_tokens["prompt_tokens"] += intent_usage["prompt_tokens"]
+        callback_intent_tokens["completion_tokens"] += intent_usage["completion_tokens"]
+
         if callback_intent["cancel_callback"]:
             callback_cancelled_by_guest = True
             callback_requested_by_guest = False
@@ -277,6 +316,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         nonlocal resolved_guest_profile
+        nonlocal call_start_time
+        call_start_time = datetime.now(timezone.utc)
         participant_context.update(extract_participant_metadata(transport, runner_args, client))
         resolved_guest_profile = resolve_guest_profile(
             call_start_body=getattr(runner_args, "body", {}),
@@ -329,9 +370,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
         nonlocal session_closed
+        nonlocal call_summary_tokens
         if session_closed:
             return
         session_closed = True
+        call_end_time = datetime.now(timezone.utc)
         logger.info("Client disconnected")
         await audiobuffer.stop_recording()
         await task.cancel()
@@ -340,7 +383,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         )
         should_schedule_callback = bool(pending_callback_topics) and not callback_cancelled_by_guest
         final_callback_topics = list(pending_callback_topics) if should_schedule_callback else []
-        summary = await asyncio.to_thread(
+        summary_result = await asyncio.to_thread(
             summarize_call_needs_and_resolution,
             api_key=openai_key,
             model=llm_model,
@@ -351,18 +394,19 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             guest_name=effective_guest_name,
             room_number=effective_room_number,
         )
-        persist_call_recording(
+        summary = summary_result["summary"]
+        call_summary_tokens = summary_result["token_usage"]
+
+        # Persist audio WAV locally and get the file path
+        audio_path = persist_audio_only(
             call_id=call_id,
-            transcript_turns=transcript_turns,
             audio_chunks=audio_chunks,
             audio_params=audio_params,
             participant_name=effective_guest_name,
             room_number=effective_room_number,
-            query=summary["query"],
-            resolution_provided=summary["resolution_provided"],
-            callback_requested=should_schedule_callback,
-            callback_topics=final_callback_topics,
         )
+
+        # Persist callback record to local JSON (backward compat)
         if should_schedule_callback:
             append_aggregated_callback_request(
                 call_id=call_id,
@@ -374,6 +418,130 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 requested_by_guest=callback_requested_by_guest,
                 critical_unresolved=critical_unresolved_seen,
             )
+
+        # --- Database persistence ---
+        pool = await get_pool()
+        if pool is None:
+            logger.warning("No DB pool available; skipping database writes for call_id={}", call_id)
+        else:
+            effective_start = call_start_time or call_end_time
+
+            try:
+                await insert_call(
+                    pool,
+                    call_id=call_id,
+                    room_number=effective_room_number,
+                    call_start_time=effective_start,
+                    call_end_time=call_end_time,
+                    handled_by=llm_model,
+                    status="completed",
+                    primary_intent=summary["query"],
+                    resolution_summary=summary["resolution_provided"],
+                    callback_requested=should_schedule_callback,
+                )
+            except Exception as exc:
+                logger.warning("DB insert_call failed (call_id={}): {}", call_id, exc)
+
+            try:
+                await insert_call_messages(
+                    pool,
+                    call_id=call_id,
+                    transcript_turns=transcript_turns,
+                )
+            except Exception as exc:
+                logger.warning("DB insert_call_messages failed (call_id={}): {}", call_id, exc)
+
+            try:
+                await insert_call_recording(
+                    pool,
+                    call_id=call_id,
+                    audio_path=audio_path,
+                    transcript_turns=transcript_turns,
+                )
+            except Exception as exc:
+                logger.warning("DB insert_call_recording failed (call_id={}): {}", call_id, exc)
+
+            # Build model invocation records
+            stt_output_chars = sum(
+                len(t.get("content", "") or "")
+                for t in transcript_turns
+                if t.get("role") == "user"
+            )
+            tts_input_chars = sum(
+                len(t.get("content", "") or "")
+                for t in transcript_turns
+                if t.get("role") == "assistant"
+            )
+            invocations = [
+                {
+                    "model_type": "main_llm",
+                    "model_name": llm_model,
+                    "input_tokens": llm_token_tracker.total_prompt_tokens,
+                    "output_tokens": llm_token_tracker.total_completion_tokens,
+                    "latency_ms": 0,
+                    "cost_estimate": 0.0,
+                },
+                {
+                    "model_type": "callback_intent",
+                    "model_name": llm_model,
+                    "input_tokens": callback_intent_tokens["prompt_tokens"],
+                    "output_tokens": callback_intent_tokens["completion_tokens"],
+                    "latency_ms": 0,
+                    "cost_estimate": 0.0,
+                },
+                {
+                    "model_type": "call_summary",
+                    "model_name": llm_model,
+                    "input_tokens": call_summary_tokens["prompt_tokens"],
+                    "output_tokens": call_summary_tokens["completion_tokens"],
+                    "latency_ms": 0,
+                    "cost_estimate": 0.0,
+                },
+                {
+                    "model_type": "stt",
+                    "model_name": "saaras:v3",
+                    "input_tokens": 0,
+                    "output_tokens": stt_output_chars,
+                    "latency_ms": 0,
+                    "cost_estimate": 0.0,
+                },
+                {
+                    "model_type": "tts",
+                    "model_name": tts_model,
+                    "input_tokens": tts_input_chars,
+                    "output_tokens": 0,
+                    "latency_ms": 0,
+                    "cost_estimate": 0.0,
+                },
+            ]
+            try:
+                await insert_model_invocations(
+                    pool,
+                    call_id=call_id,
+                    invocations=invocations,
+                )
+            except Exception as exc:
+                logger.warning("DB insert_model_invocations failed (call_id={}): {}", call_id, exc)
+
+            if should_schedule_callback:
+                try:
+                    await insert_call_action(
+                        pool,
+                        call_id=call_id,
+                        department="front_desk",
+                        action_type="manager_callback",
+                        extracted_details={
+                            "topics": final_callback_topics,
+                            "requested_by_guest": callback_requested_by_guest,
+                            "critical_unresolved": critical_unresolved_seen,
+                            "guest_name": effective_guest_name,
+                        },
+                        idempotency_key=f"{call_id}:manager_callback",
+                    )
+                except Exception as exc:
+                    logger.warning("DB insert_call_action failed (call_id={}): {}", call_id, exc)
+
+            await close_pool()
 
     runner = PipelineRunner(handle_sigint=runner_args.handle_sigint)
     await runner.run(task)
