@@ -1,0 +1,299 @@
+# CLAUDE.md — AI Hotel Concierge
+
+This file provides guidance for AI assistants working in this repository.
+
+---
+
+## Project Overview
+
+**AI Hotel Concierge** is a voice-based AI agent prototype for hotel front-desk use. Guests call a Daily.co WebRTC room URL from a browser and speak to the concierge in any of 10 Indian languages (plus English). The agent:
+
+- Answers **only** from `hotel-facts.json` (never invents facts)
+- Escalates to manager callbacks for unknown/critical requests
+- Records every session (transcript + audio WAV) locally
+- Detects guest language dynamically and responds in kind
+
+**Tech Stack**: Python 3.10–3.12 · Pipecat (voice pipeline) · Daily.co (WebRTC) · Sarvam AI (STT + TTS) · OpenAI GPT-4.1 (LLM) · FastAPI + Uvicorn
+
+---
+
+## Repository Layout
+
+```
+ai-hotel-concierge/
+├── bot.py                              # CLI entry point (thin wrapper)
+├── server.py                           # Minimal FastAPI info server
+├── sarvam_llm.py                       # Root-level compatibility alias
+├── hotel-facts.json                    # SOLE knowledge source for concierge
+├── prompts/
+│   └── concierge_system_instructions.txt  # System prompt template
+├── fixtures/
+│   └── anonymized/
+│       └── default_call_start_profile.json # Default guest profile
+├── data/
+│   └── .gitkeep                        # Placeholder; callback_requests.json is runtime-only
+├── recordings/                         # Generated at runtime; gitignored
+├── .env.example                        # Environment variable template
+├── pyproject.toml                      # Project metadata, deps, ruff config
+├── requirements.txt                    # Flat pip requirements
+├── README.md                           # User-facing documentation
+├── AGENTS.md                           # AI agent engineering guardrails
+└── ai_hotel_concierge/                 # Main Python package
+    ├── __init__.py                     # Lazy imports
+    ├── runtime.py                      # Core pipeline orchestration (396 lines)
+    ├── facts_prompt.py                 # Hotel facts loading & system prompt rendering
+    ├── callbacks.py                    # Callback request persistence
+    ├── call_summary.py                 # End-of-call summary generation
+    ├── call_context.py                 # Call ID & participant metadata extraction
+    ├── recordings.py                   # Session JSON + audio WAV persistence
+    ├── guest_profile.py                # Guest profile parsing & fallback logic
+    ├── sarvam_runtime.py               # Sarvam STT/TTS service factories
+    ├── openai_llm.py                   # OpenAI LLM factory & model resolution
+    ├── callback_intent.py              # LLM-based callback intent classification
+    ├── language.py                     # Script-based TTS language detection
+    ├── paths.py                        # Shared runtime paths & defaults
+    └── sarvam_llm.py                   # Legacy compatibility aliases
+```
+
+---
+
+## Core Architecture
+
+### Pipeline Flow
+
+```
+Guest (browser) ──WebRTC──▶ Daily.co Transport
+                                │
+                         Audio Input
+                                │
+                         Sarvam STT (Saaras v3)
+                                │
+                         User Aggregator
+                                │
+                         OpenAI LLM (GPT-4.1)
+                                │
+                         Sarvam TTS (Bulbul v3)
+                                │
+                         Audio Output ──▶ Guest
+                                │
+                  AudioBufferProcessor (records full call)
+```
+
+### Key Modules
+
+| Module | Responsibility |
+|--------|---------------|
+| `runtime.py` | Pipeline assembly, event handlers, state management |
+| `facts_prompt.py` | Loads `hotel-facts.json` + renders system prompt with injected facts |
+| `callback_intent.py` | Per-turn OpenAI call to classify if callback is needed |
+| `call_summary.py` | End-of-call summary generation (query + resolution) |
+| `recordings.py` | Persists session JSON + audio WAV under `recordings/` |
+| `callbacks.py` | Appends callback records to `data/callback_requests.json` |
+| `guest_profile.py` | Resolves guest profile: payload-first, then fallback file |
+| `sarvam_runtime.py` | Builds STT/TTS service objects with language mapping |
+| `openai_llm.py` | Builds LLM service with model/temperature/top-p from env |
+| `language.py` | Unicode script detection → maps to Sarvam language codes |
+| `call_context.py` | Extracts call_id and participant metadata from transport |
+| `paths.py` | Central path constants (recordings dir, callback file, etc.) |
+
+### Event-Driven Lifecycle
+
+1. **`on_client_connected`** — Load guest profile, inject personalization context, send opening greeting
+2. **`on_user_turn_stopped`** — Detect language, record user query, handle empty-response retry
+3. **`on_assistant_turn_stopped`** — Classify callback intent, accumulate callback topics
+4. **`on_audio_data`** — Buffer audio chunks for recording
+5. **`on_client_disconnected`** — Generate call summary, persist session JSON + WAV, schedule callbacks
+
+---
+
+## Data Schemas
+
+### Session JSON (`recordings/DD-MM-YY/<name>/<room>/<call_id>-session.json`)
+```json
+{
+  "time": "<ISO timestamp Z>",
+  "room number": "<string>",
+  "guest name": "<string>",
+  "query": "<summary of guest needs>",
+  "resolution provided": "<summary of resolution + callback status>",
+  "callback requested": true,
+  "callback topics": ["topic1", "topic2"],
+  "transcript": [
+    { "role": "user|assistant", "content": "<text>", "timestamp": "<value>" }
+  ]
+}
+```
+
+### Callback Request Record (`data/callback_requests.json`)
+```json
+{
+  "call_id": "<string>",
+  "participant_id": "<string>",
+  "participant_name": "<string>",
+  "from_number": "<string>",
+  "guest_name": "<string>",
+  "topics": ["topic1"],
+  "requested_by_guest": true,
+  "critical_unresolved": false,
+  "timestamp": "<ISO timestamp Z>"
+}
+```
+
+**Important**: `data/callback_requests.json` is **appended to**, never overwritten. It accumulates records across calls.
+
+---
+
+## Environment Variables
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `SARVAM_API_KEY` | Yes | — | Sarvam API key for STT/TTS |
+| `OPENAI_API_KEY` | Yes | — | OpenAI API key for LLM |
+| `DAILY_API_KEY` | No | — | Daily.co API key (for programmatic room creation) |
+| `OPENAI_LLM_MODEL` | No | `gpt-4.1` | Override LLM model |
+| `OPENAI_LLM_TEMPERATURE` | No | `0.7` | LLM temperature |
+| `OPENAI_LLM_TOP_P` | No | `0.95` | LLM top-p |
+| `CALL_START_GUEST_PROFILE_PATH` | No | `fixtures/anonymized/default_call_start_profile.json` | Fallback guest profile path |
+
+Copy `.env.example` to `.env` and populate the required keys before running.
+
+---
+
+## Development Setup
+
+```bash
+# Requires Python 3.10, 3.11, or 3.12
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"         # or: uv sync
+
+cp .env.example .env
+# Edit .env — add SARVAM_API_KEY and OPENAI_API_KEY
+```
+
+### Running the bot
+
+```bash
+# Via uv (recommended)
+uv run bot.py
+
+# Or directly
+python bot.py
+```
+
+The bot connects to a Daily.co room. Open the printed room URL in a browser to start a call.
+
+### Running the info server
+
+```bash
+uvicorn server:app --reload
+```
+
+---
+
+## Development Workflows
+
+### Linting & Validation Gate
+
+**Always run before committing:**
+
+```bash
+ruff check .                                          # Lint
+python3.11 -m py_compile bot.py server.py sarvam_llm.py  # Compile check
+```
+
+Ruff is configured in `pyproject.toml`:
+- Line length: 100
+- Target: Python 3.11
+- Rules: `E` (pycodestyle), `F` (pyflakes), `I` (isort), `UP` (pyupgrade)
+
+### Branch & PR Workflow
+
+- Work on feature branches; merge via PR to `master`
+- Use clear, prefixed commit messages: `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`
+
+### Adding New Hotel Facts
+
+Edit `hotel-facts.json` only. The system prompt injects this file at runtime — no code changes needed for fact updates.
+
+### Modifying the System Prompt
+
+Edit `prompts/concierge_system_instructions.txt`. The two dynamic placeholders are:
+- `{{FACTS_JSON}}` — replaced with the full contents of `hotel-facts.json`
+- `{{CALLBACK_INSTRUCTION}}` — replaced with callback policy instructions
+
+### Changing LLM / STT / TTS Models
+
+Override via environment variables (see table above). To change defaults, edit:
+- LLM: `ai_hotel_concierge/openai_llm.py`
+- STT/TTS: `ai_hotel_concierge/sarvam_runtime.py`
+
+---
+
+## Critical Invariants — Do Not Break
+
+These are **non-negotiable** constraints enforced by project design:
+
+1. **`hotel-facts.json` is the sole knowledge source.** The LLM must never be allowed to invent facts. Do not add external knowledge retrieval without a design review.
+
+2. **`bot.py` and `server.py` are stable entry points.** Their public interface (`bot`, `run_bot`, `app`) must not change without updating all deployment configurations.
+
+3. **Callback schema is stable.** The `CallbackRequestRecord` TypedDict fields in `callbacks.py` must not be silently renamed or removed — downstream tools may consume `data/callback_requests.json`.
+
+4. **Session JSON schema is stable.** Field names in `recordings.py` must not be changed without migrating existing recordings.
+
+5. **Python 3.10–3.12 compatibility must be maintained.** Do not use syntax or stdlib features introduced in 3.13+.
+
+6. **`data/callback_requests.json` is append-only at runtime** — never truncate or overwrite programmatically.
+
+7. **`recordings/` and `data/callback_requests.json` must never be committed** — both are in `.gitignore`.
+
+8. **Fixtures must be anonymized.** Never commit real guest names, room numbers, or call data. Use `fixtures/anonymized/` only.
+
+---
+
+## Safety Rules for AI Assistants
+
+- **Facts-only**: The concierge never invents information. Do not add code that bypasses the facts constraint.
+- **No action claims**: The system prompt explicitly forbids claiming to perform external actions (taxi bookings, order confirmations). Do not add tool calls that make irreversible real-world side effects without explicit scope.
+- **Callback fallback**: Any unknown or critical issue should trigger the callback path, not a hallucinated answer.
+- **Guest profile is for tone only**: Profile data (preferences, name) personalizes tone — it does not expand the facts available to the LLM.
+- **No silent schema changes**: Any change to callback or session JSON schemas must be deliberate and documented.
+
+---
+
+## Test Scenarios
+
+No automated test suite exists yet. When validating manually, cover these scenarios:
+
+| Scenario | Expected |
+|----------|----------|
+| Guest asks for check-in time | Reads from facts; no callback |
+| Guest asks for something not in facts (e.g. "Can you book a taxi?") | Offers callback; callback topic logged |
+| Guest explicitly requests a callback | `requested_by_guest: true` in record |
+| Guest cancels a pending callback | Topics cleared; `callback_requested: false` |
+| Guest speaks in Hindi | TTS switches to `hi-IN` Bulbul voice |
+| LLM returns empty string | Retry prompt queued; warning logged |
+
+---
+
+## Dependency Notes
+
+- **pipecat-ai**: Voice pipeline framework. Uses `[runner,webrtc,daily,sarvam]` extras.
+- **fastapi + uvicorn**: Minimal web layer for the info endpoint (`server.py`).
+- **python-dotenv**: `.env` loading at startup.
+- **loguru**: All logging uses `from loguru import logger`.
+- **ruff**: Linting and import sorting (replaces flake8 + isort + black).
+
+---
+
+## File Generation at Runtime
+
+The following files/directories are created at runtime and are gitignored:
+
+```
+recordings/              # Call audio + session JSON, organized by date/guest/room
+data/callback_requests.json  # Accumulated callback records across all calls
+```
+
+The `data/` directory itself is tracked (via `.gitkeep`); only `callback_requests.json` is ignored.
