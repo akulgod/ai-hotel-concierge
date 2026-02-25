@@ -34,10 +34,9 @@ ai-hotel-concierge/
 │   └── .gitkeep                        # Placeholder; callback_requests.json is runtime-only
 ├── recordings/                         # Generated at runtime; gitignored
 ├── .env.example                        # Environment variable template
-├── pyproject.toml                      # Project metadata, deps, ruff config
+├── pyproject.toml                      # Project metadata and deps
 ├── requirements.txt                    # Flat pip requirements
 ├── README.md                           # User-facing documentation
-├── AGENTS.md                           # AI agent engineering guardrails
 └── ai_hotel_concierge/                 # Main Python package
     ├── __init__.py                     # Lazy imports
     ├── runtime.py                      # Core pipeline orchestration (396 lines)
@@ -193,19 +192,13 @@ uvicorn server:app --reload
 
 ## Development Workflows
 
-### Linting & Validation Gate
+### Validation Gate
 
 **Always run before committing:**
 
 ```bash
-ruff check .                                          # Lint
 python3.11 -m py_compile bot.py server.py sarvam_llm.py  # Compile check
 ```
-
-Ruff is configured in `pyproject.toml`:
-- Line length: 100
-- Target: Python 3.11
-- Rules: `E` (pycodestyle), `F` (pyflakes), `I` (isort), `UP` (pyupgrade)
 
 ### Branch & PR Workflow
 
@@ -283,7 +276,6 @@ No automated test suite exists yet. When validating manually, cover these scenar
 - **fastapi + uvicorn**: Minimal web layer for the info endpoint (`server.py`).
 - **python-dotenv**: `.env` loading at startup.
 - **loguru**: All logging uses `from loguru import logger`.
-- **ruff**: Linting and import sorting (replaces flake8 + isort + black).
 
 ---
 
