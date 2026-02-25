@@ -13,7 +13,9 @@ This file provides guidance for AI assistants working in this repository.
 - Records every session (transcript + audio WAV) locally
 - Detects guest language dynamically and responds in kind
 
-**Tech Stack**: Python 3.10–3.12 · Pipecat (voice pipeline) · Daily.co (WebRTC) · Sarvam AI (STT + TTS) · OpenAI GPT-4.1 (LLM) · FastAPI + Uvicorn
+> **Prototype context**: This is a proof-of-concept voice agent. Favour simplicity and correctness over production-grade patterns (observability, HA, defensive error handling, etc.) unless explicitly asked.
+
+**Tech Stack**: Python 3.10–3.12 · Pipecat (voice pipeline) · Daily.co (WebRTC) · Sarvam AI (STT + TTS) · OpenAI GPT-4.1 (LLM) · FastAPI + Uvicorn · PostgreSQL 16 (Docker)
 
 ---
 
@@ -51,7 +53,12 @@ ai-hotel-concierge/
     ├── callback_intent.py              # LLM-based callback intent classification
     ├── language.py                     # Script-based TTS language detection
     ├── paths.py                        # Shared runtime paths & defaults
-    └── sarvam_llm.py                   # Legacy compatibility aliases
+    ├── sarvam_llm.py                   # Legacy compatibility aliases
+    └── db/                             # PostgreSQL sub-package
+        ├── __init__.py
+        ├── schema.sql                  # Authoritative PostgreSQL 16 DDL (idempotent)
+        ├── connection.py               # asyncpg pool management (future)
+        └── repository.py              # Async insert/upsert functions per table (future)
 ```
 
 ---
@@ -94,6 +101,9 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `language.py` | Unicode script detection → maps to Sarvam language codes |
 | `call_context.py` | Extracts call_id and participant metadata from transport |
 | `paths.py` | Central path constants (recordings dir, callback file, etc.) |
+| `db/schema.sql` | Authoritative PostgreSQL 16 DDL; auto-run by Docker on init |
+| `db/connection.py` | asyncpg pool lifecycle: `get_pool()`, `close_pool()` (future) |
+| `db/repository.py` | Async write functions for all DB tables (future) |
 
 ### Event-Driven Lifecycle
 
@@ -153,6 +163,12 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `OPENAI_LLM_TEMPERATURE` | No | `0.7` | LLM temperature |
 | `OPENAI_LLM_TOP_P` | No | `0.95` | LLM top-p |
 | `CALL_START_GUEST_PROFILE_PATH` | No | `fixtures/anonymized/default_call_start_profile.json` | Fallback guest profile path |
+| `DATABASE_URL` | No | constructed from `POSTGRES_*` | Full asyncpg DSN; overrides individual Postgres vars |
+| `POSTGRES_HOST` | No | `localhost` | PostgreSQL host |
+| `POSTGRES_PORT` | No | `5432` | PostgreSQL port |
+| `POSTGRES_DB` | No | `hotel_concierge` | PostgreSQL database name |
+| `POSTGRES_USER` | No | `hotel_concierge_user` | PostgreSQL user |
+| `POSTGRES_PASSWORD` | No | — | PostgreSQL password |
 
 Copy `.env.example` to `.env` and populate the required keys before running.
 
@@ -202,8 +218,12 @@ python3.11 -m py_compile bot.py server.py sarvam_llm.py  # Compile check
 
 ### Branch & PR Workflow
 
-- Work on feature branches; merge via PR to `master`
-- Use clear, prefixed commit messages: `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`
+- Work on feature branches; merge via PR to `develop`
+- **Claude-created branches** must follow: `claude/feature/<name>` or `claude/bug/<name>`
+  - Example: `claude/feature/db-support`, `claude/bug/fix-callback-schema`
+- **Human branches**: use `feature/<name>` or `bugfix/<name>`
+- Commit messages must be brief and informative — one line with a standard prefix
+  - Prefixes: `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`
 
 ### Adding New Hotel Facts
 
@@ -243,6 +263,13 @@ These are **non-negotiable** constraints enforced by project design:
 
 8. **Fixtures must be anonymized.** Never commit real guest names, room numbers, or call data. Use `fixtures/anonymized/` only.
 
+9. **DB failures must never crash a live call.** All database writes must be wrapped in `try/except` and logged as warnings, never re-raised. If the pool cannot be acquired at startup, set `db_pool = None` and continue with file-only persistence.
+
+10. **`db/schema.sql` is the sole source of truth for the database schema.** Any change to table structure must go through `schema.sql`. Do not alter column lists in repository insert statements without a corresponding change to the DDL.
+    Refer to [`ai_hotel_concierge/db/db-schema.yaml`](ai_hotel_concierge/db/db-schema.yaml) for entity definitions, relationships, field types, and purpose annotations before making any DB-related changes.
+
+11. **Never delete files, code, or data.** Claude has no authority to delete anything — files, functions, database records, branches, or any other artifact — regardless of instruction. If removal seems necessary, flag it to the user instead.
+
 ---
 
 ## Safety Rules for AI Assistants
@@ -252,6 +279,20 @@ These are **non-negotiable** constraints enforced by project design:
 - **Callback fallback**: Any unknown or critical issue should trigger the callback path, not a hallucinated answer.
 - **Guest profile is for tone only**: Profile data (preferences, name) personalizes tone — it does not expand the facts available to the LLM.
 - **No silent schema changes**: Any change to callback or session JSON schemas must be deliberate and documented.
+- **Ask when uncertain**: When a request is ambiguous or the right approach is unclear, ask the user before proceeding. Questions are actively encouraged — do not make large assumptions about intent.
+
+## AI Assistant Self-Update Policy
+
+Claude is permitted — and expected — to update this file (`CLAUDE.md`) when:
+- The user shares new coding habits, preferences, or workflow conventions to follow permanently
+- New stable patterns or architectural decisions are established during a session
+- Existing entries need correction based on confirmed new information
+
+**Rules for self-updates:**
+- Only record stable, confirmed preferences — not session-specific context
+- Keep additions concise and placed in the most relevant existing section
+- Never remove critical invariants or safety rules without explicit user instruction
+- After updating `CLAUDE.md`, also sync the corresponding entry in the auto memory files under `~/.claude/projects/`
 
 ---
 
