@@ -1,0 +1,176 @@
+"""Call-level summary helpers for session persistence."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, TypedDict
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+from loguru import logger
+
+
+class CallSummary(TypedDict):
+    query: str
+    resolution_provided: str
+
+
+def _clean_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _dedupe_items(values: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = value.casefold()
+        if normalized in seen:
+            continue
+        deduped.append(value)
+        seen.add(normalized)
+    return deduped
+
+
+def _summarize_topic_list(topics: list[str], empty_text: str) -> str:
+    clean_topics = _dedupe_items([_clean_text(topic) for topic in topics if _clean_text(topic)])
+    if not clean_topics:
+        return empty_text
+    if len(clean_topics) == 1:
+        return clean_topics[0]
+    if len(clean_topics) == 2:
+        return f"{clean_topics[0]} and {clean_topics[1]}"
+    return ", ".join(clean_topics[:-1]) + f", and {clean_topics[-1]}"
+
+
+def _fallback_summary(
+    transcript_turns: list[dict[str, Any]],
+    callback_topics: list[str],
+    callback_requested: bool,
+) -> CallSummary:
+    user_turns = [
+        _clean_text(turn.get("content"))
+        for turn in transcript_turns
+        if turn.get("role") == "user" and _clean_text(turn.get("content"))
+    ]
+    assistant_turns = [
+        _clean_text(turn.get("content"))
+        for turn in transcript_turns
+        if turn.get("role") == "assistant" and _clean_text(turn.get("content"))
+    ]
+
+    distinct_user_turns = _dedupe_items(user_turns)
+    distinct_assistant_turns = _dedupe_items(
+        [text for text in assistant_turns if text != "Front desk, how may I help you?"]
+    )
+
+    if distinct_user_turns:
+        topic_summary = _summarize_topic_list(
+            distinct_user_turns[:3], "general assistance during the call"
+        )
+        query = f"Guest asked for {topic_summary}."
+    else:
+        query = "Guest did not state a clear request."
+
+    if distinct_assistant_turns:
+        provided_summary = _summarize_topic_list(
+            distinct_assistant_turns[:2], "available concierge support"
+        )
+        resolution_core = f"Agent provided {provided_summary}."
+    else:
+        resolution_core = "Agent provided available concierge support."
+
+    if callback_requested and callback_topics:
+        callback_summary = _summarize_topic_list(callback_topics, "follow-up assistance")
+        callback_text = f"Manager callback requested for {callback_summary}."
+    else:
+        callback_text = "No manager callback was scheduled."
+
+    return {
+        "query": query,
+        "resolution_provided": f"{resolution_core} {callback_text}",
+    }
+
+
+def summarize_call_needs_and_resolution(
+    *,
+    api_key: str,
+    model: str,
+    transcript_turns: list[dict[str, Any]],
+    facts: dict[str, Any],
+    callback_topics: list[str],
+    callback_requested: bool,
+    guest_name: str,
+    room_number: str,
+) -> CallSummary:
+    """Generate English call-level query/resolution summary with deterministic fallback."""
+
+    fallback = _fallback_summary(transcript_turns, callback_topics, callback_requested)
+    if not transcript_turns:
+        return fallback
+
+    system_prompt = (
+        "Summarize a hotel concierge call in English using JSON only. "
+        "Return {\"query\": string, \"resolution_provided\": string}. "
+        "query: summarize the overall guest needs in 1 short sentence. "
+        "resolution_provided: summarize how the concierge helped and what remained unresolved, "
+        "including callback outcome in 1-2 short sentences. "
+        "Use transcript and callback fields as source of truth. "
+        "Do not invent facts not present in transcript or FACTS."
+    )
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "guest_name": guest_name,
+                        "room_number": room_number,
+                        "callback_requested": callback_requested,
+                        "callback_topics": callback_topics,
+                        "facts": facts,
+                        "transcript_turns": transcript_turns,
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+    }
+
+    request = Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urlopen(request, timeout=20) as response:
+            raw_response = response.read().decode("utf-8")
+    except URLError as exc:
+        logger.warning("Call summary generation failed for transport reason: {}", exc)
+        return fallback
+
+    try:
+        response_payload = json.loads(raw_response)
+        content = (
+            response_payload.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "{}")
+        )
+        parsed = json.loads(content)
+    except (json.JSONDecodeError, IndexError, TypeError):
+        logger.warning("Call summary generation returned non-JSON payload; using fallback summary")
+        return fallback
+
+    query = _clean_text(parsed.get("query")) or fallback["query"]
+    resolution = _clean_text(parsed.get("resolution_provided")) or fallback["resolution_provided"]
+    return {"query": query, "resolution_provided": resolution}

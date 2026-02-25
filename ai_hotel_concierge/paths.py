@@ -8,6 +8,9 @@ SYSTEM_PROMPT_TEMPLATE_PATH = PROJECT_ROOT / "prompts" / "concierge_system_instr
 DATA_DIR = PROJECT_ROOT / "data"
 CALLBACK_REQUESTS_PATH = DATA_DIR / "callback_requests.json"
 RECORDINGS_DIR = PROJECT_ROOT / "recordings"
+DEFAULT_CALL_START_PROFILE_PATH = (
+    PROJECT_ROOT / "fixtures" / "anonymized" / "default_call_start_profile.json"
+)
 
 DEFAULT_TTS_MODEL = "bulbul:v3"
 DEFAULT_TTS_SPEAKER = "shubh"

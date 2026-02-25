@@ -7,7 +7,7 @@ env/
 # Recordings (local training data)
 recordings/
 
-    # Callback data runtime artifacts (canonical + legacy non-canonical path)
+# Callback data runtime artifacts (canonical + legacy non-canonical paths)
 /data/callback_requests.json
 /callback_requests.json
 

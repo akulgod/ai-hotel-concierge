@@ -41,17 +41,14 @@ def load_system_prompt_template(path: Path = SYSTEM_PROMPT_TEMPLATE_PATH) -> str
     return template
 
 
-def build_concierge_system_prompt(facts: dict[str, Any], tool_calling_enabled: bool) -> str:
+def build_concierge_system_prompt(facts: dict[str, Any]) -> str:
     facts_text = json.dumps(facts, indent=2, ensure_ascii=False)
     callback_instruction = (
-        "Say a brief polite no if needed, then clearly say a manager will call them back. "
-        "Then call the schedule_manager_callback tool exactly once in the same user turn. "
-        "Set guest_name, topic, and preferred_time_or_note only from the guest's words. "
-        "Use Guest if no name was provided and use an empty string if no preferred time or note "
-        "was provided. Never skip this tool call when callback is required."
-        if tool_calling_enabled
-        else "Say a brief polite no if needed, then clearly say a manager will call them back and "
-        "ask for their name and preferred callback time."
+        "For unsupported non-critical requests, say a brief polite no and continue helping with "
+        "what you can. Mention manager callback only if the guest explicitly asks for a manager "
+        "or if the issue is critical unresolved (access/lockout, safety, medical urgency, or "
+        "payment/billing blocker). If the guest later declines callback, acknowledge and continue "
+        "without further callback mention."
     )
     template = load_system_prompt_template()
     return template.replace("{{FACTS_JSON}}", facts_text).replace(
