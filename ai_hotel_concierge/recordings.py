@@ -14,6 +14,42 @@ from loguru import logger
 from ai_hotel_concierge.paths import RECORDINGS_DIR, ensure_runtime_dirs
 
 
+def persist_audio_only(
+    *,
+    call_id: str,
+    audio_chunks: Sequence[bytes],
+    audio_params: dict[str, Any],
+    participant_name: str,
+    room_number: str,
+    recordings_dir: Path = RECORDINGS_DIR,
+) -> str | None:
+    """Write only the audio WAV file and return its absolute path.
+
+    Returns None if there is no audio data to persist.
+    """
+    if not audio_chunks or not audio_params:
+        return None
+
+    ensure_runtime_dirs()
+
+    date_bucket = datetime.utcnow().strftime("%d-%m-%y")
+    customer_bucket = _sanitize_path_component(participant_name, default="Guest")
+    room_bucket = _sanitize_path_component(room_number, default="unknown-room")
+    call_dir = recordings_dir / date_bucket / customer_bucket / room_bucket
+    call_dir.mkdir(parents=True, exist_ok=True)
+
+    sample_rate = audio_params.get("sample_rate", 24000)
+    num_channels = audio_params.get("num_channels", 1)
+    audio_path = call_dir / f"{call_id}-audio.wav"
+    with wave.open(str(audio_path), "wb") as wf:
+        wf.setnchannels(num_channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"".join(audio_chunks))
+    logger.info("Wrote audio to {}", audio_path)
+    return str(audio_path)
+
+
 def normalize_timestamp(value: Any) -> str | int | float | None:
     if value is None:
         return None
@@ -42,6 +78,12 @@ def persist_call_recording(
     callback_topics: Sequence[str],
     recordings_dir: Path = RECORDINGS_DIR,
 ) -> None:
+    """Write session JSON + audio WAV to local disk.
+
+    .. deprecated::
+        Superseded by :func:`persist_audio_only` (audio WAV only) + DB persistence in
+        ``runtime.py``. Retained for backward compatibility — do not remove (invariant #11).
+    """
     ensure_runtime_dirs()
 
     date_bucket = datetime.utcnow().strftime("%d-%m-%y")

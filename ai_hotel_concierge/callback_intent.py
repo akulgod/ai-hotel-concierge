@@ -9,6 +9,8 @@ from urllib.request import Request, urlopen
 
 from loguru import logger
 
+from ai_hotel_concierge.types import TokenUsage
+
 CallbackMarker = Literal["CALLBACK_REQUIRED", "NO_CALLBACK"]
 
 
@@ -19,6 +21,11 @@ class CallbackIntent(TypedDict):
     requested_by_guest: bool
     is_critical_unresolved: bool
     cancel_callback: bool
+
+
+class CallbackIntentResult(TypedDict):
+    intent: CallbackIntent
+    token_usage: TokenUsage
 
 
 def _normalize_marker(value: str | None) -> CallbackMarker:
@@ -44,6 +51,10 @@ def _to_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
+def _empty_usage() -> TokenUsage:
+    return {"prompt_tokens": 0, "completion_tokens": 0}
+
+
 def classify_callback_intent(
     *,
     api_key: str,
@@ -52,7 +63,7 @@ def classify_callback_intent(
     latest_user_query: str,
     latest_assistant_response: str,
     participant_name: str,
-) -> CallbackIntent:
+) -> CallbackIntentResult:
     system_prompt = (
         "Classify whether a hotel concierge manager callback is required for "
         "the latest user query. "
@@ -106,14 +117,18 @@ def classify_callback_intent(
             exc,
         )
         return {
-            "marker": "NO_CALLBACK",
-            "guest_name": participant_name or "Guest",
-            "topic": latest_user_query.strip(),
-            "requested_by_guest": False,
-            "is_critical_unresolved": False,
-            "cancel_callback": False,
+            "intent": {
+                "marker": "NO_CALLBACK",
+                "guest_name": participant_name or "Guest",
+                "topic": latest_user_query.strip(),
+                "requested_by_guest": False,
+                "is_critical_unresolved": False,
+                "cancel_callback": False,
+            },
+            "token_usage": _empty_usage(),
         }
 
+    response_payload: dict[str, Any] = {}
     try:
         response_payload = json.loads(raw_response)
         content = (
@@ -129,6 +144,13 @@ def classify_callback_intent(
         )
         parsed = {"marker": "NO_CALLBACK"}
 
+    # Extract token usage from the API response
+    usage_raw = response_payload.get("usage", {}) if isinstance(response_payload, dict) else {}
+    usage: TokenUsage = {
+        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+    }
+
     guest_name = _to_string(parsed.get("guest_name"), participant_name or "Guest") or "Guest"
     topic = _to_string(parsed.get("topic"), latest_user_query.strip())
     topic = topic or latest_user_query.strip()
@@ -138,10 +160,13 @@ def classify_callback_intent(
     cancel_callback = _to_bool(parsed.get("cancel_callback"), False)
 
     return {
-        "marker": marker,
-        "guest_name": guest_name,
-        "topic": topic,
-        "requested_by_guest": requested_by_guest,
-        "is_critical_unresolved": is_critical_unresolved,
-        "cancel_callback": cancel_callback,
+        "intent": {
+            "marker": marker,
+            "guest_name": guest_name,
+            "topic": topic,
+            "requested_by_guest": requested_by_guest,
+            "is_critical_unresolved": is_critical_unresolved,
+            "cancel_callback": cancel_callback,
+        },
+        "token_usage": usage,
     }

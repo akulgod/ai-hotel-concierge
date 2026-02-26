@@ -71,6 +71,64 @@ uvicorn server:app --reload --port 8000
     payload does not include guest profile metadata (default:
     `fixtures/anonymized/default_call_start_profile.json`).
 
+## Database setup (optional)
+
+The bot writes call data to a local PostgreSQL 16 database alongside the existing file-based recordings. The database is optional — if it is unreachable the bot continues normally and logs a warning.
+
+### Quick start
+
+1. Start the container (schema is applied automatically on first start):
+
+   ```bash
+   docker compose up -d postgres
+   ```
+
+2. Verify it is healthy:
+
+   ```bash
+   docker compose ps
+   # postgres should show "healthy" within ~30 s
+   ```
+
+3. Confirm the tables were created:
+
+   ```bash
+   docker compose exec postgres psql -U hotel_concierge_user -d hotel_concierge -c "\dt"
+   # Expected: 7 tables — calls, call_messages, call_recordings,
+   #           model_invocations, call_actions, integrations, action_sync_attempts
+   ```
+
+4. Confirm seed data:
+
+   ```bash
+   docker compose exec postgres psql -U hotel_concierge_user -d hotel_concierge \
+     -c "SELECT provider_name, auth_type FROM integrations;"
+   # Expected rows: sarvam, openai, daily
+   ```
+
+Set `DATABASE_URL` (or the individual `POSTGRES_*` variables) in your `.env` before starting the bot.
+
+### Re-applying the schema on an existing database
+
+The schema file is idempotent (`CREATE TABLE IF NOT EXISTS`):
+
+```bash
+docker compose exec -T postgres psql -U hotel_concierge_user -d hotel_concierge \
+  < ai_hotel_concierge/db/schema.sql
+```
+
+### Tables
+
+| Table | Written by | When |
+|-------|-----------|------|
+| `calls` | `runtime.py` | Batch-inserted on client disconnect |
+| `call_messages` | `runtime.py` | Batch-inserted on client disconnect |
+| `call_recordings` | `runtime.py` | Batch-inserted on client disconnect |
+| `model_invocations` | `runtime.py` | Batch-inserted on client disconnect (5 rows: main_llm, callback_intent, call_summary, stt, tts) |
+| `call_actions` | `runtime.py` | On disconnect, if a callback was requested |
+| `integrations` | `schema.sql` | Seeded once at init (sarvam, openai, daily) |
+| `action_sync_attempts` | Future worker | Not written by this bot |
+
 ## Callbacks and recordings
 
 - **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list.

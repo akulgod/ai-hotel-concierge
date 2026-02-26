@@ -9,10 +9,17 @@ from urllib.request import Request, urlopen
 
 from loguru import logger
 
+from ai_hotel_concierge.types import TokenUsage
+
 
 class CallSummary(TypedDict):
     query: str
     resolution_provided: str
+
+
+class CallSummaryResult(TypedDict):
+    summary: CallSummary
+    token_usage: TokenUsage
 
 
 def _clean_text(value: Any) -> str:
@@ -93,6 +100,10 @@ def _fallback_summary(
     }
 
 
+def _empty_usage() -> TokenUsage:
+    return {"prompt_tokens": 0, "completion_tokens": 0}
+
+
 def summarize_call_needs_and_resolution(
     *,
     api_key: str,
@@ -103,12 +114,12 @@ def summarize_call_needs_and_resolution(
     callback_requested: bool,
     guest_name: str,
     room_number: str,
-) -> CallSummary:
+) -> CallSummaryResult:
     """Generate English call-level query/resolution summary with deterministic fallback."""
 
     fallback = _fallback_summary(transcript_turns, callback_topics, callback_requested)
     if not transcript_turns:
-        return fallback
+        return {"summary": fallback, "token_usage": _empty_usage()}
 
     system_prompt = (
         "Summarize a hotel concierge call in English using JSON only. "
@@ -157,7 +168,7 @@ def summarize_call_needs_and_resolution(
             raw_response = response.read().decode("utf-8")
     except URLError as exc:
         logger.warning("Call summary generation failed for transport reason: {}", exc)
-        return fallback
+        return {"summary": fallback, "token_usage": _empty_usage()}
 
     try:
         response_payload = json.loads(raw_response)
@@ -169,8 +180,18 @@ def summarize_call_needs_and_resolution(
         parsed = json.loads(content)
     except (json.JSONDecodeError, IndexError, TypeError):
         logger.warning("Call summary generation returned non-JSON payload; using fallback summary")
-        return fallback
+        return {"summary": fallback, "token_usage": _empty_usage()}
+
+    # Extract token usage from the API response
+    usage_raw = response_payload.get("usage", {}) if isinstance(response_payload, dict) else {}
+    usage: TokenUsage = {
+        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+    }
 
     query = _clean_text(parsed.get("query")) or fallback["query"]
     resolution = _clean_text(parsed.get("resolution_provided")) or fallback["resolution_provided"]
-    return {"query": query, "resolution_provided": resolution}
+    return {
+        "summary": {"query": query, "resolution_provided": resolution},
+        "token_usage": usage,
+    }

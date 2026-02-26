@@ -10,6 +10,7 @@ dependencies = [
     "uvicorn[standard]",
     "python-dotenv",
     "loguru",
+    "asyncpg",
 ]
 
 [project.optional-dependencies]
