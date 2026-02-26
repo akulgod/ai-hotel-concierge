@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, TypedDict
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -20,6 +21,7 @@ class CallSummary(TypedDict):
 class CallSummaryResult(TypedDict):
     summary: CallSummary
     token_usage: TokenUsage
+    latency_ms: int
 
 
 def _clean_text(value: Any) -> str:
@@ -119,7 +121,7 @@ def summarize_call_needs_and_resolution(
 
     fallback = _fallback_summary(transcript_turns, callback_topics, callback_requested)
     if not transcript_turns:
-        return {"summary": fallback, "token_usage": _empty_usage()}
+        return {"summary": fallback, "token_usage": _empty_usage(), "latency_ms": 0}
 
     system_prompt = (
         "Summarize a hotel concierge call in English using JSON only. "
@@ -163,12 +165,14 @@ def summarize_call_needs_and_resolution(
         method="POST",
     )
 
+    t0 = time.perf_counter()
     try:
         with urlopen(request, timeout=20) as response:
             raw_response = response.read().decode("utf-8")
     except URLError as exc:
         logger.warning("Call summary generation failed for transport reason: {}", exc)
-        return {"summary": fallback, "token_usage": _empty_usage()}
+        return {"summary": fallback, "token_usage": _empty_usage(), "latency_ms": 0}
+    latency_ms = int((time.perf_counter() - t0) * 1000)
 
     try:
         response_payload = json.loads(raw_response)
@@ -180,7 +184,7 @@ def summarize_call_needs_and_resolution(
         parsed = json.loads(content)
     except (json.JSONDecodeError, IndexError, TypeError):
         logger.warning("Call summary generation returned non-JSON payload; using fallback summary")
-        return {"summary": fallback, "token_usage": _empty_usage()}
+        return {"summary": fallback, "token_usage": _empty_usage(), "latency_ms": latency_ms}
 
     # Extract token usage from the API response
     usage_raw = response_payload.get("usage", {}) if isinstance(response_payload, dict) else {}
@@ -194,4 +198,5 @@ def summarize_call_needs_and_resolution(
     return {
         "summary": {"query": query, "resolution_provided": resolution},
         "token_usage": usage,
+        "latency_ms": latency_ms,
     }
