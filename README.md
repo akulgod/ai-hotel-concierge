@@ -121,10 +121,10 @@ docker compose exec -T postgres psql -U hotel_concierge_user -d hotel_concierge 
 
 | Table | Written by | When |
 |-------|-----------|------|
-| `calls` | `runtime.py` | On client connect (created) and disconnect (finalized) |
-| `call_messages` | `runtime.py` | After each user and assistant turn |
-| `call_recordings` | `runtime.py` | On client disconnect |
-| `model_invocations` | `runtime.py` | After each `callback_intent` and `call_summary` LLM call |
+| `calls` | `runtime.py` | Batch-inserted on client disconnect |
+| `call_messages` | `runtime.py` | Batch-inserted on client disconnect |
+| `call_recordings` | `runtime.py` | Batch-inserted on client disconnect |
+| `model_invocations` | `runtime.py` | Batch-inserted on client disconnect (5 rows: main_llm, callback_intent, call_summary, stt, tts) |
 | `call_actions` | `runtime.py` | On disconnect, if a callback was requested |
 | `integrations` | `schema.sql` | Seeded once at init (sarvam, openai, daily) |
 | `action_sync_attempts` | Future worker | Not written by this bot |

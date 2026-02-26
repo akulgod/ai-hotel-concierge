@@ -426,40 +426,29 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         else:
             effective_start = call_start_time or call_end_time
 
-            try:
-                await insert_call(
-                    pool,
-                    call_id=call_id,
-                    room_number=effective_room_number,
-                    call_start_time=effective_start,
-                    call_end_time=call_end_time,
-                    handled_by=llm_model,
-                    status="completed",
-                    primary_intent=summary["query"],
-                    resolution_summary=summary["resolution_provided"],
-                    callback_requested=should_schedule_callback,
-                )
-            except Exception as exc:
-                logger.warning("DB insert_call failed (call_id={}): {}", call_id, exc)
-
-            try:
-                await insert_call_messages(
-                    pool,
-                    call_id=call_id,
-                    transcript_turns=transcript_turns,
-                )
-            except Exception as exc:
-                logger.warning("DB insert_call_messages failed (call_id={}): {}", call_id, exc)
-
-            try:
-                await insert_call_recording(
-                    pool,
-                    call_id=call_id,
-                    audio_path=audio_path,
-                    transcript_turns=transcript_turns,
-                )
-            except Exception as exc:
-                logger.warning("DB insert_call_recording failed (call_id={}): {}", call_id, exc)
+            await insert_call(
+                pool,
+                call_id=call_id,
+                room_number=effective_room_number,
+                call_start_time=effective_start,
+                call_end_time=call_end_time,
+                handled_by=llm_model,
+                status="completed",
+                primary_intent=summary["query"],
+                resolution_summary=summary["resolution_provided"],
+                callback_requested=should_schedule_callback,
+            )
+            await insert_call_messages(
+                pool,
+                call_id=call_id,
+                transcript_turns=transcript_turns,
+            )
+            await insert_call_recording(
+                pool,
+                call_id=call_id,
+                audio_path=audio_path,
+                transcript_turns=transcript_turns,
+            )
 
             # Build model invocation records
             stt_output_chars = sum(
@@ -514,32 +503,25 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                     "cost_estimate": 0.0,
                 },
             ]
-            try:
-                await insert_model_invocations(
+            await insert_model_invocations(
+                pool,
+                call_id=call_id,
+                invocations=invocations,
+            )
+            if should_schedule_callback:
+                await insert_call_action(
                     pool,
                     call_id=call_id,
-                    invocations=invocations,
+                    department="front_desk",
+                    action_type="manager_callback",
+                    extracted_details={
+                        "topics": final_callback_topics,
+                        "requested_by_guest": callback_requested_by_guest,
+                        "critical_unresolved": critical_unresolved_seen,
+                        "guest_name": effective_guest_name,
+                    },
+                    idempotency_key=f"{call_id}:manager_callback",
                 )
-            except Exception as exc:
-                logger.warning("DB insert_model_invocations failed (call_id={}): {}", call_id, exc)
-
-            if should_schedule_callback:
-                try:
-                    await insert_call_action(
-                        pool,
-                        call_id=call_id,
-                        department="front_desk",
-                        action_type="manager_callback",
-                        extracted_details={
-                            "topics": final_callback_topics,
-                            "requested_by_guest": callback_requested_by_guest,
-                            "critical_unresolved": critical_unresolved_seen,
-                            "guest_name": effective_guest_name,
-                        },
-                        idempotency_key=f"{call_id}:manager_callback",
-                    )
-                except Exception as exc:
-                    logger.warning("DB insert_call_action failed (call_id={}): {}", call_id, exc)
 
             await close_pool()
 

@@ -7,7 +7,7 @@ warnings — DB errors must never crash a live call (invariant #9).
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
 import asyncpg
@@ -73,14 +73,14 @@ async def insert_call_messages(
                 try:
                     ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
                 except (ValueError, TypeError):
-                    ts = datetime.utcnow()
+                    ts = datetime.now(timezone.utc)
             elif isinstance(raw_ts, (int, float)):
                 try:
                     ts = datetime.utcfromtimestamp(raw_ts)
                 except (ValueError, OSError):
-                    ts = datetime.utcnow()
+                    ts = datetime.now(timezone.utc)
             else:
-                ts = datetime.utcnow()
+                ts = datetime.now(timezone.utc)
             rows.append((call_id, speaker, message_text, idx + 1, ts))
 
         await pool.executemany(

@@ -9,10 +9,7 @@ from urllib.request import Request, urlopen
 
 from loguru import logger
 
-
-class TokenUsage(TypedDict):
-    prompt_tokens: int
-    completion_tokens: int
+from ai_hotel_concierge.types import TokenUsage
 
 
 class CallSummary(TypedDict):

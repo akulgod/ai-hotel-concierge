@@ -78,6 +78,12 @@ def persist_call_recording(
     callback_topics: Sequence[str],
     recordings_dir: Path = RECORDINGS_DIR,
 ) -> None:
+    """Write session JSON + audio WAV to local disk.
+
+    .. deprecated::
+        Superseded by :func:`persist_audio_only` (audio WAV only) + DB persistence in
+        ``runtime.py``. Retained for backward compatibility — do not remove (invariant #11).
+    """
     ensure_runtime_dirs()
 
     date_bucket = datetime.utcnow().strftime("%d-%m-%y")

@@ -9,12 +9,9 @@ from urllib.request import Request, urlopen
 
 from loguru import logger
 
+from ai_hotel_concierge.types import TokenUsage
+
 CallbackMarker = Literal["CALLBACK_REQUIRED", "NO_CALLBACK"]
-
-
-class TokenUsage(TypedDict):
-    prompt_tokens: int
-    completion_tokens: int
 
 
 class CallbackIntent(TypedDict):
