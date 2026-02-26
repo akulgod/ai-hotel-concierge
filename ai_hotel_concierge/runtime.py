@@ -53,6 +53,7 @@ from ai_hotel_concierge.language import detect_target_language_code, get_languag
 from ai_hotel_concierge.openai_llm import (
     create_openai_llm_service,
     resolve_openai_llm_model,
+    resolve_openai_utility_model,
 )
 from ai_hotel_concierge.paths import (
     CALLBACK_REQUESTS_PATH,
@@ -130,10 +131,14 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 
     ensure_runtime_dirs()
     llm_model = resolve_openai_llm_model()
+    utility_model = resolve_openai_utility_model()
+    context_max_turns = int(os.getenv("LLM_CONTEXT_MAX_TURNS", "10"))
     facts = load_hotel_facts()
     system_content = build_concierge_system_prompt(facts)
     logger.info("Using OpenAI LLM model '{}'", llm_model)
     logger.info("LLM MODEL: {}", llm_model.upper())
+    logger.info("Using OpenAI utility model '{}' for callback intent and call summary", utility_model)
+    logger.info("LLM context sliding window: {} turns", context_max_turns)
 
     stt = create_sarvam_stt_service(api_key=sarvam_key)
     tts_model = resolve_sarvam_tts_model()
@@ -279,8 +284,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         callback_result = await asyncio.to_thread(
             classify_callback_intent,
             api_key=openai_key,
-            model=llm_model,
-            facts=facts,
+            model=utility_model,
             latest_user_query=last_user_query,
             latest_assistant_response=assistant_text,
             participant_name=participant_context["participant_name"] or "Guest",
@@ -315,6 +319,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             call_id,
             len(pending_callback_topics),
         )
+
+    @assistant_aggregator.event_handler("on_assistant_turn_stopped")
+    async def _prune_context(aggregator, message: AssistantTurnStoppedMessage):
+        # Sliding-window pruning: keep messages[0:2] (pinned system prompts) + last N turn-pairs.
+        window_size = context_max_turns * 2
+        if len(messages) > 2 + window_size:
+            del messages[2:-window_size]
 
     @audiobuffer.event_handler("on_audio_data")
     async def on_audio_data(buffer, audio, sample_rate, num_channels):
@@ -396,7 +407,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         summary_result = await asyncio.to_thread(
             summarize_call_needs_and_resolution,
             api_key=openai_key,
-            model=llm_model,
+            model=utility_model,
             transcript_turns=transcript_turns,
             facts=facts,
             callback_topics=final_callback_topics,
@@ -482,7 +493,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 },
                 {
                     "model_type": "callback_intent",
-                    "model_name": llm_model,
+                    "model_name": utility_model,
                     "input_tokens": callback_intent_tokens["prompt_tokens"],
                     "output_tokens": callback_intent_tokens["completion_tokens"],
                     "latency_ms": 0,
@@ -490,7 +501,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 },
                 {
                     "model_type": "call_summary",
-                    "model_name": llm_model,
+                    "model_name": utility_model,
                     "input_tokens": call_summary_tokens["prompt_tokens"],
                     "output_tokens": call_summary_tokens["completion_tokens"],
                     "latency_ms": 0,

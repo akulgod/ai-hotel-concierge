@@ -10,12 +10,17 @@ from pipecat.services.openai.llm import OpenAILLMService
 DEFAULT_OPENAI_LLM_MODEL = "gpt-4.1"
 DEFAULT_OPENAI_LLM_TEMPERATURE = 0.7
 DEFAULT_OPENAI_LLM_TOP_P = 0.95
+DEFAULT_OPENAI_UTILITY_MODEL = "gpt-4o-mini"
 
 _TOOL_CALLING_MODEL_PREFIXES = ("gpt-", "o1", "o3", "o4")
 
 
 def resolve_openai_llm_model(model: str | None = None) -> str:
     return model or os.getenv("OPENAI_LLM_MODEL", DEFAULT_OPENAI_LLM_MODEL)
+
+
+def resolve_openai_utility_model() -> str:
+    return os.getenv("OPENAI_UTILITY_MODEL", DEFAULT_OPENAI_UTILITY_MODEL)
 
 
 def openai_model_supports_tool_calling(model: str) -> bool:

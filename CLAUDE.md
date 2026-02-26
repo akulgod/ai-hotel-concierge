@@ -166,6 +166,8 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `OPENAI_LLM_MODEL` | No | `gpt-4.1` | Override LLM model |
 | `OPENAI_LLM_TEMPERATURE` | No | `0.7` | LLM temperature |
 | `OPENAI_LLM_TOP_P` | No | `0.95` | LLM top-p |
+| `OPENAI_UTILITY_MODEL` | No | `gpt-4o-mini` | Model for callback intent classification and call summary. Can use this for small tasks which dont require a hug context. |
+| `LLM_CONTEXT_MAX_TURNS` | No | `10` | Max conversation turn-pairs kept in main LLM context window |
 | `CALL_START_GUEST_PROFILE_PATH` | No | `fixtures/anonymized/default_call_start_profile.json` | Fallback guest profile path |
 | `DATABASE_URL` | No | constructed from `POSTGRES_*` | Full asyncpg DSN; overrides individual Postgres vars |
 | `POSTGRES_HOST` | No | `localhost` | PostgreSQL host |
