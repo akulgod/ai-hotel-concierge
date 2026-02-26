@@ -42,21 +42,40 @@ A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** f
 
 ## Running the voice agent
 
-Start the bot (this starts the Pipecat runner and a local WebRTC server):
+### Single-call mode (local development)
+
+Start the bot directly (creates one Daily.co room, blocks until the call ends):
 
 ```bash
 uv run bot.py
 # or: python bot.py
 ```
 
-Then open the URL printed in the terminal (e.g. `http://localhost:7860/client`) in your browser, allow microphone access, and click Connect to talk to the concierge.
+Open the URL printed in the terminal (e.g. `http://localhost:7860/client`) in your browser, allow microphone access, and click Connect to talk to the concierge.
 
-Optional: run the minimal info server (instructions page only):
+### Multi-call server mode
+
+Run the FastAPI server to handle multiple concurrent calls:
 
 ```bash
 uvicorn server:app --reload --port 8000
-# Open http://localhost:8000
 ```
+
+Then start a call by posting to `/join` (requires `DAILY_API_KEY` in `.env`):
+
+```bash
+curl -X POST http://localhost:8000/join
+# Returns: {"room_url": "https://...", "call_id": "daily-pipecat-..."}
+```
+
+Open the returned `room_url` in a browser to talk to the concierge. Each request spawns an independent bot. Check active calls:
+
+```bash
+curl http://localhost:8000/calls
+# Returns: {"active_count": 1, "max_concurrent": 5, "active_call_ids": [...]}
+```
+
+The server enforces a concurrency cap (`MAX_CONCURRENT_CALLS`, default 5) and returns HTTP 503 when it is reached. At server shutdown, active calls are gracefully cancelled.
 
 ## Configuration
 
@@ -64,13 +83,15 @@ uvicorn server:app --reload --port 8000
 - **`.env`**:
   - `SARVAM_API_KEY` (required): Sarvam API key for STT and TTS.
   - `OPENAI_API_KEY` (required): OpenAI API key for LLM generation.
-  - `DAILY_API_KEY`: Optional for local runs; auto-provided when using Pipecat Cloud.
+  - `DAILY_API_KEY`: Required for server mode (`POST /join`); optional for single-call CLI mode.
   - `OPENAI_LLM_MODEL`: Optional override for chat model (default: `gpt-4.1`).
   - `OPENAI_LLM_TEMPERATURE`: Optional override for temperature (default: `0.7`).
   - `OPENAI_LLM_TOP_P`: Optional override for top-p (default: `0.95`).
   - `CALL_START_GUEST_PROFILE_PATH`: Optional fallback JSON profile path used when call-start
     payload does not include guest profile metadata (default:
     `fixtures/anonymized/default_call_start_profile.json`).
+  - `MAX_CONCURRENT_CALLS`: Max simultaneous calls in server mode (default: `5`).
+  - `DAILY_ROOM_TTL_HOURS`: Daily room expiry for server-mode rooms (default: `1.0` hours).
 
 ## Database setup (optional)
 
@@ -132,7 +153,7 @@ docker compose exec -T postgres psql -U hotel_concierge_user -d hotel_concierge 
 
 ## Callbacks and recordings
 
-- **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list.
+- **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list. Callback records are written to the database (`call_actions` table); `data/callback_requests.json` is no longer written at runtime.
 - **Call-start guest profile**: At call start, the runtime reads a guest profile JSON with
   `room number`, `guest name`, and `likes` (payload-first, then optional fallback profile file).
   The profile is injected into LLM context for personalization only and does not override facts.
@@ -175,7 +196,6 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `ai_hotel_concierge/openai_llm.py` — OpenAI LLM factory helpers and model/sampling resolution.
 - `ai_hotel_concierge/callback_intent.py` — Internal LLM-based callback intent classification fallback.
 - `bot.py` — Thin compatibility entrypoint for running the bot (`uv run bot.py`, `python bot.py`).
-- `server.py` — Minimal FastAPI app (optional info page).
+- `server.py` — FastAPI server with `GET /`, `POST /join` (multi-call dispatch), and `GET /calls`.
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).
-- `data/callback_requests.json` — Appended callback requests (created at runtime).
 - `recordings/` — Per-call session JSON and audio (gitignored).

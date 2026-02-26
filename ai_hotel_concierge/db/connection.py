@@ -6,12 +6,26 @@ as warnings and the pool functions return None on failure.
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import asyncpg
 from loguru import logger
 
 _pool: asyncpg.Pool | None = None
+_pool_lock: asyncio.Lock | None = None
+
+
+def _get_pool_lock() -> asyncio.Lock:
+    """Return (and lazily create) the module-level pool lock.
+
+    A module-level ``asyncio.Lock()`` cannot be created at import time because
+    there may be no running event loop yet (Python 3.10 raises RuntimeError).
+    """
+    global _pool_lock
+    if _pool_lock is None:
+        _pool_lock = asyncio.Lock()
+    return _pool_lock
 
 
 def _build_dsn() -> str:
@@ -35,21 +49,28 @@ def _build_dsn() -> str:
 async def get_pool() -> asyncpg.Pool | None:
     """Return the singleton asyncpg pool, creating it on first call.
 
-    Returns None (and logs a warning) if the pool cannot be created.
+    Uses double-checked locking so concurrent calls don't create duplicate
+    pools.  Returns None (and logs a warning) if the pool cannot be created.
     """
     global _pool
+    # Fast path — no lock needed when pool already exists.
     if _pool is not None:
         return _pool
 
-    dsn = _build_dsn()
-    try:
-        _pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
-        logger.info("Database connection pool created successfully")
-        return _pool
-    except Exception as exc:
-        logger.warning("Failed to create database pool (DB writes will be skipped): {}", exc)
-        _pool = None
-        return None
+    async with _get_pool_lock():
+        # Re-check after acquiring the lock (another coroutine may have won).
+        if _pool is not None:
+            return _pool
+
+        dsn = _build_dsn()
+        try:
+            _pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
+            logger.info("Database connection pool created successfully")
+            return _pool
+        except Exception as exc:
+            logger.warning("Failed to create database pool (DB writes will be skipped): {}", exc)
+            _pool = None
+            return None
 
 
 async def close_pool() -> None:
