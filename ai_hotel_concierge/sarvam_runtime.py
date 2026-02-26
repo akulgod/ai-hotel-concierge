@@ -7,12 +7,13 @@ import random
 
 from loguru import logger
 from pipecat.services.sarvam.stt import SarvamSTTService
-from pipecat.services.sarvam.tts import SarvamTTSService, get_speakers_for_model
+from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transcriptions.language import Language
 
-from ai_hotel_concierge.paths import DEFAULT_TTS_MODEL, DEFAULT_TTS_SPEAKER
+from ai_hotel_concierge.paths import DEFAULT_TTS_MODEL
 
 _LAST_TTS_SPEAKER: str | None = None
+_ALLOWED_TTS_SPEAKERS: list[str] = ["rohan", "sunny", "priya"]
 
 _TTS_LANGUAGE_MAP: dict[str, Language] = {
     "en-IN": Language.EN_IN,
@@ -50,27 +51,17 @@ def choose_session_tts_speaker(tts_model: str) -> str:
         _LAST_TTS_SPEAKER = forced_speaker
         return forced_speaker
 
-    speakers = get_speakers_for_model(tts_model)
-    if not speakers:
-        logger.warning(
-            "No speaker list returned for model '{}'; falling back to '{}'",
-            tts_model,
-            DEFAULT_TTS_SPEAKER,
-        )
-        _LAST_TTS_SPEAKER = DEFAULT_TTS_SPEAKER
-        return DEFAULT_TTS_SPEAKER
-
-    pool = [speaker for speaker in speakers if speaker != _LAST_TTS_SPEAKER]
+    pool = [s for s in _ALLOWED_TTS_SPEAKERS if s != _LAST_TTS_SPEAKER]
     if not pool:
-        pool = speakers
+        pool = list(_ALLOWED_TTS_SPEAKERS)
 
     selected = random.SystemRandom().choice(pool)
     _LAST_TTS_SPEAKER = selected
     logger.info(
-        "Selected session TTS speaker '{}' for model '{}' (available_speakers={})",
+        "Selected session TTS speaker '{}' for model '{}' (pool={})",
         selected,
         tts_model,
-        len(speakers),
+        len(pool),
     )
     return selected
 
@@ -97,5 +88,6 @@ def create_sarvam_tts_service(
         api_key=api_key,
         model=model,
         voice_id=voice_id,
-        params=SarvamTTSService.InputParams(language=language),
+        sample_rate=22050,
+        params=SarvamTTSService.InputParams(language=language, pace=1.2),
     )

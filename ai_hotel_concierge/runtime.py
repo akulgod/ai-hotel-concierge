@@ -506,7 +506,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 },
                 {
                     "model_type": "tts",
-                    "model_name": tts_model,
+                    "model_name": f"{tts_model}-{selected_speaker}",
                     "input_tokens": tts_input_chars,
                     "output_tokens": 0,
                     "latency_ms": 0,
