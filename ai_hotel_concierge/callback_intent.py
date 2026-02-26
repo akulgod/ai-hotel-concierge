@@ -59,7 +59,6 @@ def classify_callback_intent(
     *,
     api_key: str,
     model: str,
-    facts: dict[str, Any],
     latest_user_query: str,
     latest_assistant_response: str,
     participant_name: str,
@@ -86,7 +85,6 @@ def classify_callback_intent(
                 "role": "user",
                 "content": json.dumps(
                     {
-                        "facts": facts,
                         "latest_user_query": latest_user_query,
                         "latest_assistant_response": latest_assistant_response,
                         "participant_name": participant_name,
