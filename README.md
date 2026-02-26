@@ -5,6 +5,7 @@ A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** f
 ## Features
 
 - **Voice**: Sarvam Saaras (STT), Bulbul (TTS), OpenAI `gpt-4.1` (LLM).
+- **Languages**: Detects guest language automatically per turn and responds in kind. Supported: English, Hindi, Bengali, Punjabi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam. Detection is script-based (Unicode); transliterated input (e.g. Hindi typed in Roman script) is treated as English.
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
 - **Facts**: All answers are limited to `hotel-facts.json`.
 - **Manager escalation**: Callback is queued only for explicit manager requests or unresolved critical issues (access/lockout, safety, medical urgency, payment/billing blockers).
@@ -173,7 +174,6 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `ai_hotel_concierge/sarvam_runtime.py` — Sarvam STT/TTS runtime factories and settings helpers.
 - `ai_hotel_concierge/openai_llm.py` — OpenAI LLM factory helpers and model/sampling resolution.
 - `ai_hotel_concierge/callback_intent.py` — Internal LLM-based callback intent classification fallback.
-- `ai_hotel_concierge/sarvam_llm.py` — Compatibility aliases for legacy Sarvam LLM helper imports.
 - `bot.py` — Thin compatibility entrypoint for running the bot (`uv run bot.py`, `python bot.py`).
 - `server.py` — Minimal FastAPI app (optional info page).
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).

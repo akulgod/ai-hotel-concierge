@@ -49,7 +49,7 @@ from ai_hotel_concierge.db.repository import (
 )
 from ai_hotel_concierge.facts_prompt import build_concierge_system_prompt, load_hotel_facts
 from ai_hotel_concierge.guest_profile import GuestProfile, resolve_guest_profile
-from ai_hotel_concierge.language import detect_target_language_code
+from ai_hotel_concierge.language import detect_target_language_code, get_language_display_name
 from ai_hotel_concierge.openai_llm import (
     create_openai_llm_service,
     resolve_openai_llm_model,
@@ -212,6 +212,16 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             current_tts_language = detected_language
             await task.queue_frames(
                 [TTSUpdateSettingsFrame(settings={"target_language_code": current_tts_language})]
+            )
+            lang_name = get_language_display_name(detected_language)
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"The guest just switched to {lang_name}. "
+                        f"Respond in {lang_name} for this turn."
+                    ),
+                }
             )
             logger.info("Updated TTS language to {}", current_tts_language)
 
@@ -496,7 +506,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 },
                 {
                     "model_type": "tts",
-                    "model_name": tts_model,
+                    "model_name": f"{tts_model}-{selected_speaker}",
                     "input_tokens": tts_input_chars,
                     "output_tokens": 0,
                     "latency_ms": 0,
