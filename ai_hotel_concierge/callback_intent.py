@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Literal, TypedDict
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -26,6 +27,7 @@ class CallbackIntent(TypedDict):
 class CallbackIntentResult(TypedDict):
     intent: CallbackIntent
     token_usage: TokenUsage
+    latency_ms: int
 
 
 def _normalize_marker(value: str | None) -> CallbackMarker:
@@ -73,7 +75,10 @@ def classify_callback_intent(
         "and critical (access/lockout, safety, medical urgency, payment/billing blocker). "
         "Choose NO_CALLBACK for non-critical unsupported requests that can be politely declined "
         "without manager escalation. Set cancel_callback=true when the guest clearly says they "
-        "do not want a manager callback anymore."
+        "do not want a manager callback anymore. "
+        "topic must be a brief, specific description of the actual guest concern — "
+        "e.g. 'broken AC in room 204', 'billing dispute for restaurant charges'. "
+        "Never use generic phrases like 'manager callback requested'."
     )
     payload = {
         "model": model,
@@ -105,6 +110,7 @@ def classify_callback_intent(
         method="POST",
     )
 
+    t0 = time.perf_counter()
     try:
         with urlopen(request, timeout=20) as response:
             raw_response = response.read().decode("utf-8")
@@ -124,7 +130,9 @@ def classify_callback_intent(
                 "cancel_callback": False,
             },
             "token_usage": _empty_usage(),
+            "latency_ms": 0,
         }
+    latency_ms = int((time.perf_counter() - t0) * 1000)
 
     response_payload: dict[str, Any] = {}
     try:
@@ -167,4 +175,5 @@ def classify_callback_intent(
             "cancel_callback": cancel_callback,
         },
         "token_usage": usage,
+        "latency_ms": latency_ms,
     }

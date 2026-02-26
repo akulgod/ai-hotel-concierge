@@ -237,6 +237,16 @@ python3.11 -m py_compile bot.py server.py  # Compile check
 - Commit messages must be brief and informative — one line with a standard prefix
   - Prefixes: `feat:`, `fix:`, `chore:`, `refactor:`, `docs:`
 
+### GitHub Issues
+
+When creating GitHub issues:
+
+- **Always apply two labels**: a type label + a priority label
+- **Type labels**: `enhancement` (new feature), `bug` (something broken), `documentation`
+- **Priority labels**: `priority: high` (MVP-blocking), `priority: medium` (important, not blocking), `priority: low` (nice to have)
+- **Issue body**: describe the problem and proposed solution clearly; avoid specifying detailed endpoints or UI decisions unless explicitly asked — leave design decisions open for the user
+- **Never create priority labels from scratch** — they already exist (`priority: high`, `priority: medium`, `priority: low`)
+
 ### Adding New Hotel Facts
 
 Edit `hotel-facts.json` only. The system prompt injects this file at runtime — no code changes needed for fact updates.

@@ -13,7 +13,7 @@ from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
-from pipecat.metrics.metrics import LLMUsageMetricsData
+from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -70,12 +70,19 @@ from ai_hotel_concierge.sarvam_runtime import (
 
 
 class LLMTokenTracker(BaseObserver):
-    """Pipecat observer that accumulates LLM token usage across all turns."""
+    """Pipecat observer that accumulates LLM token usage and TTFB across all turns."""
 
     def __init__(self) -> None:
         super().__init__()
         self.total_prompt_tokens: int = 0
         self.total_completion_tokens: int = 0
+        self._ttfb_ms: list[float] = []
+
+    @property
+    def avg_latency_ms(self) -> int:
+        if not self._ttfb_ms:
+            return 0
+        return int(sum(self._ttfb_ms) / len(self._ttfb_ms))
 
     async def on_push_frame(self, data: FramePushed) -> None:
         if not isinstance(data.frame, MetricsFrame):
@@ -85,6 +92,9 @@ class LLMTokenTracker(BaseObserver):
                 usage = metric.value
                 self.total_prompt_tokens += usage.prompt_tokens
                 self.total_completion_tokens += usage.completion_tokens
+            elif isinstance(metric, TTFBMetricsData) and "LLM" in metric.processor:
+                # value is in seconds; convert to ms
+                self._ttfb_ms.append(metric.value * 1000)
 
 
 def _append_unique_topic(topics: list[str], topic: str) -> None:
@@ -167,7 +177,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     resolved_guest_profile: GuestProfile | None = None
     call_start_time: datetime | None = None
     callback_intent_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+    callback_intent_latency_ms_total: int = 0
+    callback_intent_count: int = 0
     call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+    call_summary_latency_ms: int = 0
     llm_token_tracker = LLMTokenTracker()
     logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
 
@@ -246,6 +259,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         nonlocal critical_unresolved_seen
         nonlocal callback_cancelled_by_guest
         nonlocal empty_response_retry_for_last_query
+        nonlocal callback_intent_latency_ms_total
+        nonlocal callback_intent_count
 
         assistant_text = (message.content or "").strip()
 
@@ -293,6 +308,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         intent_usage = callback_result["token_usage"]
         callback_intent_tokens["prompt_tokens"] += intent_usage["prompt_tokens"]
         callback_intent_tokens["completion_tokens"] += intent_usage["completion_tokens"]
+        callback_intent_latency_ms_total += callback_result.get("latency_ms", 0)
+        callback_intent_count += 1
 
         if callback_intent["cancel_callback"]:
             callback_cancelled_by_guest = True
@@ -392,6 +409,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     async def on_client_disconnected(transport, client):
         nonlocal session_closed
         nonlocal call_summary_tokens
+        nonlocal call_summary_latency_ms
         if session_closed:
             return
         session_closed = True
@@ -417,6 +435,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         )
         summary = summary_result["summary"]
         call_summary_tokens = summary_result["token_usage"]
+        call_summary_latency_ms = summary_result.get("latency_ms", 0)
 
         # Persist audio WAV locally and get the file path
         audio_path = persist_audio_only(
@@ -482,13 +501,18 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                 for t in transcript_turns
                 if t.get("role") == "assistant"
             )
+            avg_callback_latency_ms = (
+                callback_intent_latency_ms_total // callback_intent_count
+                if callback_intent_count > 0
+                else 0
+            )
             invocations = [
                 {
                     "model_type": "main_llm",
                     "model_name": llm_model,
                     "input_tokens": llm_token_tracker.total_prompt_tokens,
                     "output_tokens": llm_token_tracker.total_completion_tokens,
-                    "latency_ms": 0,
+                    "latency_ms": llm_token_tracker.avg_latency_ms,
                     "cost_estimate": 0.0,
                 },
                 {
@@ -496,7 +520,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                     "model_name": utility_model,
                     "input_tokens": callback_intent_tokens["prompt_tokens"],
                     "output_tokens": callback_intent_tokens["completion_tokens"],
-                    "latency_ms": 0,
+                    "latency_ms": avg_callback_latency_ms,
                     "cost_estimate": 0.0,
                 },
                 {
@@ -504,7 +528,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                     "model_name": utility_model,
                     "input_tokens": call_summary_tokens["prompt_tokens"],
                     "output_tokens": call_summary_tokens["completion_tokens"],
-                    "latency_ms": 0,
+                    "latency_ms": call_summary_latency_ms,
                     "cost_estimate": 0.0,
                 },
                 {
