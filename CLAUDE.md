@@ -31,7 +31,6 @@ Stay strictly within the scope of what's requested. If asked to implement a sche
 ai-hotel-concierge/
 ├── bot.py                              # CLI entry point (thin wrapper)
 ├── server.py                           # Minimal FastAPI info server
-├── sarvam_llm.py                       # Root-level compatibility alias
 ├── hotel-facts.json                    # SOLE knowledge source for concierge
 ├── prompts/
 │   └── concierge_system_instructions.txt  # System prompt template
@@ -59,7 +58,6 @@ ai-hotel-concierge/
     ├── callback_intent.py              # LLM-based callback intent classification
     ├── language.py                     # Script-based TTS language detection
     ├── paths.py                        # Shared runtime paths & defaults
-    ├── sarvam_llm.py                   # Legacy compatibility aliases
     └── db/                             # PostgreSQL sub-package
         ├── __init__.py
         ├── schema.sql                  # Authoritative PostgreSQL 16 DDL (idempotent)
@@ -225,7 +223,7 @@ uvicorn server:app --reload
 **Always run before committing:**
 
 ```bash
-python3.11 -m py_compile bot.py server.py sarvam_llm.py  # Compile check
+python3.11 -m py_compile bot.py server.py  # Compile check
 ```
 
 ### Branch & PR Workflow

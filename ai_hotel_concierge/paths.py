@@ -13,8 +13,6 @@ DEFAULT_CALL_START_PROFILE_PATH = (
 )
 
 DEFAULT_TTS_MODEL = "bulbul:v3"
-DEFAULT_TTS_SPEAKER = "shubh"
-
 
 def ensure_runtime_dirs() -> None:
     """Ensure runtime directories exist."""

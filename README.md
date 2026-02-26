@@ -174,7 +174,6 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `ai_hotel_concierge/sarvam_runtime.py` — Sarvam STT/TTS runtime factories and settings helpers.
 - `ai_hotel_concierge/openai_llm.py` — OpenAI LLM factory helpers and model/sampling resolution.
 - `ai_hotel_concierge/callback_intent.py` — Internal LLM-based callback intent classification fallback.
-- `ai_hotel_concierge/sarvam_llm.py` — Compatibility aliases for legacy Sarvam LLM helper imports.
 - `bot.py` — Thin compatibility entrypoint for running the bot (`uv run bot.py`, `python bot.py`).
 - `server.py` — Minimal FastAPI app (optional info page).
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).

@@ -29,11 +29,6 @@ _TTS_LANGUAGE_MAP: dict[str, Language] = {
 }
 
 
-def get_sarvam_headers() -> dict[str, str]:
-    key = os.getenv("SARVAM_API_KEY") or ""
-    return {"api-subscription-key": key}
-
-
 def resolve_sarvam_tts_model() -> str:
     return os.getenv("SARVAM_TTS_MODEL", DEFAULT_TTS_MODEL)
 
