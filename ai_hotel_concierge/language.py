@@ -1,5 +1,23 @@
 """Language heuristics used for TTS target selection."""
 
+_LANGUAGE_CODE_TO_NAME: dict[str, str] = {
+    "en-IN": "English",
+    "hi-IN": "Hindi",
+    "bn-IN": "Bengali",
+    "pa-IN": "Punjabi",
+    "gu-IN": "Gujarati",
+    "od-IN": "Odia",
+    "ta-IN": "Tamil",
+    "te-IN": "Telugu",
+    "kn-IN": "Kannada",
+    "ml-IN": "Malayalam",
+}
+
+
+def get_language_display_name(code: str) -> str:
+    """Return a human-readable name for a Sarvam language code."""
+    return _LANGUAGE_CODE_TO_NAME.get(code, "English")
+
 
 def detect_target_language_code(text: str) -> str:
     """Detect likely language from script and map to Sarvam TTS target_language_code."""

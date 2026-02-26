@@ -5,6 +5,7 @@ A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** f
 ## Features
 
 - **Voice**: Sarvam Saaras (STT), Bulbul (TTS), OpenAI `gpt-4.1` (LLM).
+- **Languages**: Detects guest language automatically per turn and responds in kind. Supported: English, Hindi, Bengali, Punjabi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam. Detection is script-based (Unicode); transliterated input (e.g. Hindi typed in Roman script) is treated as English.
 - **Calls**: Guests join via browser using a Daily.co room URL (no phone number required for the prototype).
 - **Facts**: All answers are limited to `hotel-facts.json`.
 - **Manager escalation**: Callback is queued only for explicit manager requests or unresolved critical issues (access/lockout, safety, medical urgency, payment/billing blockers).
