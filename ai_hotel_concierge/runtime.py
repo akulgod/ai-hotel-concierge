@@ -11,7 +11,9 @@ from typing import Any
 from dotenv import load_dotenv
 from loguru import logger
 
+from pipecat.audio.filters.noisereduce_filter import NoisereduceAudioFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -184,7 +186,16 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     context = LLMContext(messages=messages)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
+        user_params=LLMUserAggregatorParams(
+            vad_analyzer=SileroVADAnalyzer(
+                params=VADParams(
+                    confidence=0.85,  # default 0.7 — less likely to trigger on background noise
+                    min_volume=0.75,  # default 0.6 — ignores quieter ambient sounds
+                    start_secs=0.3,   # default 0.2 — needs slightly longer to confirm speech start
+                    stop_secs=0.2,    # default — LLM processing latency is buffer enough
+                )
+            )
+        ),
     )
 
     audiobuffer = AudioBufferProcessor(
@@ -564,6 +575,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
+            audio_in_filter=NoisereduceAudioFilter(),
         ),
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
