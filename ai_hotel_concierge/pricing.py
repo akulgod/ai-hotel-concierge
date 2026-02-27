@@ -13,6 +13,10 @@ GPT_4_1_INPUT_USD_PER_M = 2.00
 GPT_4_1_CACHED_USD_PER_M = 0.50
 GPT_4_1_OUTPUT_USD_PER_M = 8.00
 
+GPT_4_1_MINI_INPUT_USD_PER_M = 0.40
+GPT_4_1_MINI_CACHED_USD_PER_M = 0.10
+GPT_4_1_MINI_OUTPUT_USD_PER_M = 1.60
+
 GPT_4O_MINI_INPUT_USD_PER_M = 0.15
 GPT_4O_MINI_CACHED_USD_PER_M = 0.075
 GPT_4O_MINI_OUTPUT_USD_PER_M = 0.60
@@ -27,7 +31,7 @@ def compute_llm_cost_inr(
 ) -> float:
     """Return INR cost for an LLM call. Unknown models return 0.0."""
     name = (model_name or "").lower()
-    if "gpt-4.1" in name or "gpt-4-1" in name:
+    if name == "gpt-4.1":
         uncached_input = max(0, input_tokens - cached_tokens)
         cost_usd = (
             uncached_input * GPT_4_1_INPUT_USD_PER_M
@@ -35,7 +39,15 @@ def compute_llm_cost_inr(
             + output_tokens * GPT_4_1_OUTPUT_USD_PER_M
         ) / 1_000_000
         return round(cost_usd * USD_TO_INR, 3)
-    if "gpt-4o-mini" in name:
+    if name == "gpt-4.1-mini":
+        uncached_input = max(0, input_tokens - cached_tokens)
+        cost_usd = (
+            uncached_input * GPT_4_1_MINI_INPUT_USD_PER_M
+            + cached_tokens * GPT_4_1_MINI_CACHED_USD_PER_M
+            + output_tokens * GPT_4_1_MINI_OUTPUT_USD_PER_M
+        ) / 1_000_000
+        return round(cost_usd * USD_TO_INR, 3)
+    if name == "gpt-4o-mini":
         uncached_input = max(0, input_tokens - cached_tokens)
         cost_usd = (
             uncached_input * GPT_4O_MINI_INPUT_USD_PER_M
