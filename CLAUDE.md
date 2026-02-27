@@ -37,8 +37,6 @@ ai-hotel-concierge/
 ├── fixtures/
 │   └── anonymized/
 │       └── default_call_start_profile.json # Default guest profile
-├── data/
-│   └── .gitkeep                        # Placeholder; callback_requests.json is runtime-only
 ├── recordings/                         # Generated at runtime; gitignored
 ├── .env.example                        # Environment variable template
 ├── pyproject.toml                      # Project metadata and deps
@@ -46,9 +44,9 @@ ai-hotel-concierge/
 ├── README.md                           # User-facing documentation
 └── ai_hotel_concierge/                 # Main Python package
     ├── __init__.py                     # Lazy imports
-    ├── runtime.py                      # Core pipeline orchestration (396 lines)
+    ├── runtime.py                      # Pipeline orchestration (lean: setup + wiring)
+    ├── session.py                      # ConciergeSession: per-call state + event handlers
     ├── facts_prompt.py                 # Hotel facts loading & system prompt rendering
-    ├── callbacks.py                    # Callback request persistence
     ├── call_summary.py                 # End-of-call summary generation
     ├── call_context.py                 # Call ID & participant metadata extraction
     ├── recordings.py                   # Session JSON + audio WAV persistence
@@ -93,18 +91,18 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 
 | Module | Responsibility |
 |--------|---------------|
-| `runtime.py` | Pipeline assembly, event handlers, state management |
+| `runtime.py` | Lean orchestrator: env setup, service factories, pipeline wiring |
+| `session.py` | `ConciergeSession`: all per-call state + event handler methods |
 | `facts_prompt.py` | Loads `hotel-facts.json` + renders system prompt with injected facts |
 | `callback_intent.py` | Per-turn OpenAI call to classify if callback is needed |
 | `call_summary.py` | End-of-call summary generation (query + resolution) |
-| `recordings.py` | Persists session JSON + audio WAV under `recordings/` |
-| `callbacks.py` | Callback record helpers (kept for reference; runtime writes go to DB only) |
+| `recordings.py` | Persists audio WAV under `recordings/` |
 | `guest_profile.py` | Resolves guest profile: payload-first, then fallback file |
 | `sarvam_runtime.py` | Builds STT/TTS service objects with language mapping |
 | `openai_llm.py` | Builds LLM service with model/temperature/top-p from env |
 | `language.py` | Unicode script detection → maps to Sarvam language codes |
 | `call_context.py` | Extracts call_id and participant metadata from transport |
-| `paths.py` | Central path constants (recordings dir, callback file, etc.) |
+| `paths.py` | Central path constants (recordings dir, etc.) |
 | `db/schema.sql` | Authoritative PostgreSQL 16 DDL; auto-run by Docker on init |
 | `db/connection.py` | asyncpg pool lifecycle: `get_pool()` (concurrent-safe), `close_pool()` (server shutdown only) |
 | `db/repository.py` | Async write functions for all DB tables |
@@ -136,23 +134,6 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
   ]
 }
 ```
-
-### Callback Request Record (`data/callback_requests.json`)
-```json
-{
-  "call_id": "<string>",
-  "participant_id": "<string>",
-  "participant_name": "<string>",
-  "from_number": "<string>",
-  "guest_name": "<string>",
-  "topics": ["topic1"],
-  "requested_by_guest": true,
-  "critical_unresolved": false,
-  "timestamp": "<ISO timestamp Z>"
-}
-```
-
-**Important**: `data/callback_requests.json` is **appended to**, never overwritten. It accumulates records across calls.
 
 ---
 
@@ -279,24 +260,20 @@ These are **non-negotiable** constraints enforced by project design:
 
 2. **`bot.py` and `server.py` are stable entry points.** Their public interface (`bot`, `run_bot`, `app`) must not change without updating all deployment configurations.
 
-3. **Callback schema is stable.** The `CallbackRequestRecord` TypedDict fields in `callbacks.py` must not be silently renamed or removed — downstream tools may consume `data/callback_requests.json`.
+3. **Session JSON schema is stable.** Field names in `recordings.py` must not be changed without migrating existing recordings.
 
-4. **Session JSON schema is stable.** Field names in `recordings.py` must not be changed without migrating existing recordings.
+4. **Python 3.10–3.12 compatibility must be maintained.** Do not use syntax or stdlib features introduced in 3.13+.
 
-5. **Python 3.10–3.12 compatibility must be maintained.** Do not use syntax or stdlib features introduced in 3.13+.
+5. **`recordings/` must never be committed** — gitignored.
 
-6. **`data/callback_requests.json` is append-only at runtime** — never truncate or overwrite programmatically.
+6. **Fixtures must be anonymized.** Never commit real guest names, room numbers, or call data. Use `fixtures/anonymized/` only.
 
-7. **`recordings/` and `data/callback_requests.json` must never be committed** — both are in `.gitignore`.
+7. **DB failures must never crash a live call.** All database writes must be wrapped in `try/except` and logged as warnings, never re-raised. If the pool cannot be acquired at startup, set `db_pool = None` and continue with file-only persistence.
 
-8. **Fixtures must be anonymized.** Never commit real guest names, room numbers, or call data. Use `fixtures/anonymized/` only.
-
-9. **DB failures must never crash a live call.** All database writes must be wrapped in `try/except` and logged as warnings, never re-raised. If the pool cannot be acquired at startup, set `db_pool = None` and continue with file-only persistence.
-
-10. **`db/schema.sql` is the sole source of truth for the database schema.** Any change to table structure must go through `schema.sql`. Do not alter column lists in repository insert statements without a corresponding change to the DDL.
+8. **`db/schema.sql` is the sole source of truth for the database schema.** Any change to table structure must go through `schema.sql`. Do not alter column lists in repository insert statements without a corresponding change to the DDL.
     Refer to [`ai_hotel_concierge/db/db-schema.yml`](ai_hotel_concierge/db/db-schema.yml) for entity definitions, relationships, field types, and purpose annotations before making any DB-related changes.
 
-11. **Never delete files, code, or data.** Claude has no authority to delete anything — files, functions, database records, branches, or any other artifact — regardless of instruction. If removal seems necessary, flag it to the user instead.
+9. **Never delete files, code, or data.** Claude has no authority to delete anything — files, functions, database records, branches, or any other artifact — regardless of instruction. If removal seems necessary, flag it to the user instead.
 
 ---
 
@@ -352,11 +329,8 @@ No automated test suite exists yet. When validating manually, cover these scenar
 
 ## File Generation at Runtime
 
-The following files/directories are created at runtime and are gitignored:
+The following directory is created at runtime and is gitignored:
 
 ```
-recordings/              # Call audio + session JSON, organized by date/guest/room
-data/callback_requests.json  # Accumulated callback records across all calls
+recordings/    # Call audio WAV files, organized by date/guest/room
 ```
-
-The `data/` directory itself is tracked (via `.gitkeep`); only `callback_requests.json` is ignored.

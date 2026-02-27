@@ -183,7 +183,7 @@ docker compose exec -T postgres psql -U hotel_concierge_user -d hotel_concierge 
 
 ## Callbacks and recordings
 
-- **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list. Callback records are written to the database (`call_actions` table); `data/callback_requests.json` is no longer written at runtime.
+- **Manager callbacks**: Callback intent is classified per turn, but callback records are persisted once at call end. Multiple callback-worthy requests in one call are aggregated into one callback record with a deduped topic list. Callback records are written to the database (`call_actions` table).
 - **Call-start guest profile**: At call start, the runtime reads a guest profile JSON with
   `room number`, `guest name`, and `likes` (payload-first, then optional fallback profile file).
   The profile is injected into LLM context for personalization only and does not override facts.
@@ -215,9 +215,9 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 
 ## Project layout
 
-- `ai_hotel_concierge/runtime.py` — Main Pipecat runtime orchestration (pipeline, events, callback flow).
+- `ai_hotel_concierge/runtime.py` — Lean pipeline orchestrator (env setup, service factories, event wiring).
+- `ai_hotel_concierge/session.py` — `ConciergeSession`: all per-call state and event handler logic.
 - `ai_hotel_concierge/facts_prompt.py` — Facts loading and strict system prompt rendering.
-- `ai_hotel_concierge/callbacks.py` — Callback persistence helpers.
 - `ai_hotel_concierge/call_summary.py` — Call-level summary generation helpers.
 - `ai_hotel_concierge/call_context.py` — Call ID and participant metadata extraction.
 - `ai_hotel_concierge/recordings.py` — Unified session JSON + audio write helpers.
