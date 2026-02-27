@@ -30,7 +30,7 @@ Stay strictly within the scope of what's requested. If asked to implement a sche
 ```
 ai-hotel-concierge/
 ├── bot.py                              # CLI entry point (thin wrapper)
-├── server.py                           # Minimal FastAPI info server
+├── server.py                           # FastAPI server: GET /, POST /join, GET /calls
 ├── hotel-facts.json                    # SOLE knowledge source for concierge
 ├── prompts/
 │   └── concierge_system_instructions.txt  # System prompt template
@@ -61,8 +61,8 @@ ai-hotel-concierge/
     └── db/                             # PostgreSQL sub-package
         ├── __init__.py
         ├── schema.sql                  # Authoritative PostgreSQL 16 DDL (idempotent)
-        ├── connection.py               # asyncpg pool management (future)
-        └── repository.py              # Async insert/upsert functions per table (future)
+        ├── connection.py               # asyncpg pool lifecycle: get_pool(), close_pool()
+        └── repository.py              # Async insert/upsert functions per table
 ```
 
 ---
@@ -98,7 +98,7 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `callback_intent.py` | Per-turn OpenAI call to classify if callback is needed |
 | `call_summary.py` | End-of-call summary generation (query + resolution) |
 | `recordings.py` | Persists session JSON + audio WAV under `recordings/` |
-| `callbacks.py` | Appends callback records to `data/callback_requests.json` |
+| `callbacks.py` | Callback record helpers (kept for reference; runtime writes go to DB only) |
 | `guest_profile.py` | Resolves guest profile: payload-first, then fallback file |
 | `sarvam_runtime.py` | Builds STT/TTS service objects with language mapping |
 | `openai_llm.py` | Builds LLM service with model/temperature/top-p from env |
@@ -106,8 +106,8 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `call_context.py` | Extracts call_id and participant metadata from transport |
 | `paths.py` | Central path constants (recordings dir, callback file, etc.) |
 | `db/schema.sql` | Authoritative PostgreSQL 16 DDL; auto-run by Docker on init |
-| `db/connection.py` | asyncpg pool lifecycle: `get_pool()`, `close_pool()` (future) |
-| `db/repository.py` | Async write functions for all DB tables (future) |
+| `db/connection.py` | asyncpg pool lifecycle: `get_pool()` (concurrent-safe), `close_pool()` (server shutdown only) |
+| `db/repository.py` | Async write functions for all DB tables |
 
 ### Event-Driven Lifecycle
 
@@ -162,7 +162,7 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 |----------|----------|---------|-------------|
 | `SARVAM_API_KEY` | Yes | — | Sarvam API key for STT/TTS |
 | `OPENAI_API_KEY` | Yes | — | OpenAI API key for LLM |
-| `DAILY_API_KEY` | No | — | Daily.co API key (for programmatic room creation) |
+| `DAILY_API_KEY` | No (Yes for server mode) | — | Daily.co API key — required for `POST /join` room creation |
 | `OPENAI_LLM_MODEL` | No | `gpt-4.1` | Override LLM model |
 | `OPENAI_LLM_TEMPERATURE` | No | `0.7` | LLM temperature |
 | `OPENAI_LLM_TOP_P` | No | `0.95` | LLM top-p |
@@ -175,6 +175,8 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `POSTGRES_DB` | No | `hotel_concierge` | PostgreSQL database name |
 | `POSTGRES_USER` | No | `hotel_concierge_user` | PostgreSQL user |
 | `POSTGRES_PASSWORD` | No | — | PostgreSQL password |
+| `MAX_CONCURRENT_CALLS` | No | `5` | Max simultaneous calls in server mode |
+| `DAILY_ROOM_TTL_HOURS` | No | `1.0` | Daily room expiry (hours) for `POST /join`-created rooms |
 
 Copy `.env.example` to `.env` and populate the required keys before running.
 
@@ -210,11 +212,15 @@ python bot.py
 
 The bot connects to a Daily.co room. Open the printed room URL in a browser to start a call.
 
-### Running the info server
+### Running the server (multi-call mode)
 
 ```bash
 uvicorn server:app --reload
 ```
+
+In server mode, `POST /join` creates a fresh Daily room and spawns a concurrent bot task per call (up to `MAX_CONCURRENT_CALLS`). `GET /calls` shows active call count. `bot.py` CLI mode is unaffected.
+
+> **Note**: `DAILY_API_KEY` must be set in `.env` for `POST /join` to work. `DAILY_ROOM_URL` must NOT be set — if present, all concurrent calls would share the same room.
 
 ---
 
@@ -225,7 +231,7 @@ uvicorn server:app --reload
 **Always run before committing:**
 
 ```bash
-python3.11 -m py_compile bot.py server.py  # Compile check
+python3.11 -m py_compile bot.py server.py ai_hotel_concierge/runtime.py ai_hotel_concierge/db/connection.py
 ```
 
 ### Branch & PR Workflow
@@ -330,13 +336,15 @@ No automated test suite exists yet. When validating manually, cover these scenar
 | Guest cancels a pending callback | Topics cleared; `callback_requested: false` |
 | Guest speaks in Hindi | TTS switches to `hi-IN` Bulbul voice |
 | LLM returns empty string | Retry prompt queued; warning logged |
+| `POST /join` while at concurrency cap | HTTP 503 returned; no new task spawned |
+| One call ends while another is active | Active call DB writes succeed (pool not closed) |
 
 ---
 
 ## Dependency Notes
 
 - **pipecat-ai**: Voice pipeline framework. Uses `[runner,webrtc,daily,sarvam]` extras.
-- **fastapi + uvicorn**: Minimal web layer for the info endpoint (`server.py`).
+- **fastapi + uvicorn**: Web layer for `GET /`, `POST /join` (multi-call dispatch), and `GET /calls`.
 - **python-dotenv**: `.env` loading at startup.
 - **loguru**: All logging uses `from loguru import logger`.
 

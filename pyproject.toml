@@ -11,6 +11,7 @@ dependencies = [
     "python-dotenv",
     "loguru",
     "asyncpg",
+    "noisereduce",
 ]
 
 [project.optional-dependencies]

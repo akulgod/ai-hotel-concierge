@@ -11,7 +11,9 @@ from typing import Any
 from dotenv import load_dotenv
 from loguru import logger
 
+from pipecat.audio.filters.noisereduce_filter import NoisereduceFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -38,8 +40,7 @@ from ai_hotel_concierge.call_context import (
 )
 from ai_hotel_concierge.call_summary import summarize_call_needs_and_resolution
 from ai_hotel_concierge.callback_intent import classify_callback_intent
-from ai_hotel_concierge.callbacks import append_aggregated_callback_request
-from ai_hotel_concierge.db.connection import close_pool, get_pool
+from ai_hotel_concierge.db.connection import get_pool
 from ai_hotel_concierge.db.repository import (
     insert_call,
     insert_call_action,
@@ -56,7 +57,6 @@ from ai_hotel_concierge.openai_llm import (
     resolve_openai_utility_model,
 )
 from ai_hotel_concierge.paths import (
-    CALLBACK_REQUESTS_PATH,
     DEFAULT_CALL_START_PROFILE_PATH,
     ensure_runtime_dirs,
 )
@@ -182,13 +182,20 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
     call_summary_latency_ms: int = 0
     llm_token_tracker = LLMTokenTracker()
-    logger.info("Callback request storage path: {}", CALLBACK_REQUESTS_PATH)
-
     messages = [{"role": "system", "content": system_content}]
     context = LLMContext(messages=messages)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
+        user_params=LLMUserAggregatorParams(
+            vad_analyzer=SileroVADAnalyzer(
+                params=VADParams(
+                    confidence=0.85,  # default 0.7 — less likely to trigger on background noise
+                    min_volume=0.75,  # default 0.6 — ignores quieter ambient sounds
+                    start_secs=0.3,   # default 0.2 — needs slightly longer to confirm speech start
+                    stop_secs=0.2,    # default — LLM processing latency is buffer enough
+                )
+            )
+        ),
     )
 
     audiobuffer = AudioBufferProcessor(
@@ -308,8 +315,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         intent_usage = callback_result["token_usage"]
         callback_intent_tokens["prompt_tokens"] += intent_usage["prompt_tokens"]
         callback_intent_tokens["completion_tokens"] += intent_usage["completion_tokens"]
-        callback_intent_latency_ms_total += callback_result.get("latency_ms", 0)
-        callback_intent_count += 1
+        intent_latency = callback_result.get("latency_ms", 0)
+        callback_intent_latency_ms_total += intent_latency
+        if intent_latency > 0:
+            callback_intent_count += 1
 
         if callback_intent["cancel_callback"]:
             callback_cancelled_by_guest = True
@@ -437,27 +446,15 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         call_summary_tokens = summary_result["token_usage"]
         call_summary_latency_ms = summary_result.get("latency_ms", 0)
 
-        # Persist audio WAV locally and get the file path
-        audio_path = persist_audio_only(
+        # Persist audio WAV locally (run in thread to avoid blocking the loop)
+        audio_path = await asyncio.to_thread(
+            persist_audio_only,
             call_id=call_id,
             audio_chunks=audio_chunks,
             audio_params=audio_params,
             participant_name=effective_guest_name,
             room_number=effective_room_number,
         )
-
-        # Persist callback record to local JSON (backward compat)
-        if should_schedule_callback:
-            append_aggregated_callback_request(
-                call_id=call_id,
-                participant_id=participant_context["participant_id"],
-                participant_name=participant_context["participant_name"] or effective_guest_name,
-                from_number=participant_context["from_number"],
-                guest_name=effective_guest_name,
-                topics=final_callback_topics,
-                requested_by_guest=callback_requested_by_guest,
-                critical_unresolved=critical_unresolved_seen,
-            )
 
         # --- Database persistence ---
         pool = await get_pool()
@@ -568,8 +565,6 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
                     idempotency_key=f"{call_id}:manager_callback",
                 )
 
-            await close_pool()
-
     runner = PipelineRunner(handle_sigint=runner_args.handle_sigint)
     await runner.run(task)
 
@@ -580,6 +575,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
+            audio_in_filter=NoisereduceFilter(),
         ),
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
