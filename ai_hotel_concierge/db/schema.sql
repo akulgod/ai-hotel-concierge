@@ -105,10 +105,15 @@ CREATE TABLE IF NOT EXISTS model_invocations (
     model_name      TEXT             NOT NULL,
     input_tokens    BIGINT           NOT NULL DEFAULT 0,
     output_tokens   BIGINT           NOT NULL DEFAULT 0,
+    cached_tokens   BIGINT           NOT NULL DEFAULT 0,
     latency_ms      INTEGER          NOT NULL DEFAULT 0,
-    cost_estimate   DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    cost_estimate   DOUBLE PRECISION NOT NULL DEFAULT 0.0,  -- in INR
     timestamp       TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
+
+-- Idempotent migration: add cached_tokens to existing installations
+ALTER TABLE model_invocations
+    ADD COLUMN IF NOT EXISTS cached_tokens BIGINT NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_model_invocations_call_id
     ON model_invocations (call_id);

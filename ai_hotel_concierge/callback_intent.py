@@ -54,7 +54,7 @@ def _to_bool(value: Any, default: bool = False) -> bool:
 
 
 def _empty_usage() -> TokenUsage:
-    return {"prompt_tokens": 0, "completion_tokens": 0}
+    return {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
 
 
 def classify_callback_intent(
@@ -152,9 +152,13 @@ def classify_callback_intent(
 
     # Extract token usage from the API response
     usage_raw = response_payload.get("usage", {}) if isinstance(response_payload, dict) else {}
+    cached_tokens = int(
+        (usage_raw.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+    )
     usage: TokenUsage = {
         "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
         "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+        "cached_tokens": cached_tokens,
     }
 
     guest_name = _to_string(parsed.get("guest_name"), participant_name or "Guest") or "Guest"

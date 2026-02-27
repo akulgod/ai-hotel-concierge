@@ -103,7 +103,7 @@ def _fallback_summary(
 
 
 def _empty_usage() -> TokenUsage:
-    return {"prompt_tokens": 0, "completion_tokens": 0}
+    return {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
 
 
 def summarize_call_needs_and_resolution(
@@ -111,7 +111,6 @@ def summarize_call_needs_and_resolution(
     api_key: str,
     model: str,
     transcript_turns: list[dict[str, Any]],
-    facts: dict[str, Any],
     callback_topics: list[str],
     callback_requested: bool,
     guest_name: str,
@@ -129,8 +128,7 @@ def summarize_call_needs_and_resolution(
         "query: summarize the overall guest needs in 1 short sentence. "
         "resolution_provided: summarize how the concierge helped and what remained unresolved, "
         "including callback outcome in 1-2 short sentences. "
-        "Use transcript and callback fields as source of truth. "
-        "Do not invent facts not present in transcript or FACTS."
+        "Use transcript and callback fields as source of truth."
     )
     payload = {
         "model": model,
@@ -146,7 +144,6 @@ def summarize_call_needs_and_resolution(
                         "room_number": room_number,
                         "callback_requested": callback_requested,
                         "callback_topics": callback_topics,
-                        "facts": facts,
                         "transcript_turns": transcript_turns,
                     },
                     ensure_ascii=False,
@@ -188,9 +185,13 @@ def summarize_call_needs_and_resolution(
 
     # Extract token usage from the API response
     usage_raw = response_payload.get("usage", {}) if isinstance(response_payload, dict) else {}
+    cached_tokens = int(
+        (usage_raw.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+    )
     usage: TokenUsage = {
         "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
         "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+        "cached_tokens": cached_tokens,
     }
 
     query = _clean_text(parsed.get("query")) or fallback["query"]

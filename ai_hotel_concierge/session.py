@@ -20,6 +20,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.runner.types import RunnerArguments
 
+from ai_hotel_concierge.pricing import compute_llm_cost_inr, compute_stt_cost_inr, compute_tts_cost_inr
 from ai_hotel_concierge.call_context import (
     ParticipantContext,
     extract_participant_metadata,
@@ -46,6 +47,7 @@ class LLMTokenTracker(BaseObserver):
         super().__init__()
         self.total_prompt_tokens: int = 0
         self.total_completion_tokens: int = 0
+        self.total_cached_tokens: int = 0
         self._ttfb_ms: list[float] = []
 
     @property
@@ -58,10 +60,11 @@ class LLMTokenTracker(BaseObserver):
         if not isinstance(data.frame, MetricsFrame):
             return
         for metric in data.frame.data:
-            if isinstance(metric, LLMUsageMetricsData):
+            if isinstance(metric, LLMUsageMetricsData) and metric.processor == getattr(data.source, "name", None):
                 usage = metric.value
                 self.total_prompt_tokens += usage.prompt_tokens
                 self.total_completion_tokens += usage.completion_tokens
+                self.total_cached_tokens += int(usage.cache_read_input_tokens or 0)
             elif isinstance(metric, TTFBMetricsData) and "LLM" in metric.processor:
                 # value is in seconds; convert to ms
                 self._ttfb_ms.append(metric.value * 1000)
@@ -148,10 +151,10 @@ class ConciergeSession:
         # Effective guest identity resolved in on_client_connected; defaults used as fallback
         self._effective_guest_name: str = "Guest"
         self._effective_room_number: str = "unknown-room"
-        self.callback_intent_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        self.callback_intent_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.callback_intent_latency_ms_total: int = 0
         self.callback_intent_count: int = 0
-        self.call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+        self.call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.call_summary_latency_ms: int = 0
         self.llm_token_tracker = LLMTokenTracker()
 
@@ -187,12 +190,9 @@ class ConciergeSession:
             {
                 "role": "system",
                 "content": (
-                    "Call-start guest profile for personalization only (not factual authority): "
+                    "Guest profile (tone only — not factual): "
                     f"{json.dumps(personalization_profile, ensure_ascii=False)}. "
-                    "Use this only to tailor tone and recommendations already covered by FACTS. "
-                    "Do not invent details not present in FACTS. "
-                    "For unsupported non-critical requests, politely decline without manager escalation. "
-                    "Only mention manager callback when the guest asks for it or the issue is critical unresolved."
+                    "Do not use to override FACTS or add new information."
                 ),
             }
         )
@@ -288,6 +288,7 @@ class ConciergeSession:
         intent_usage = callback_result["token_usage"]
         self.callback_intent_tokens["prompt_tokens"] += intent_usage["prompt_tokens"]
         self.callback_intent_tokens["completion_tokens"] += intent_usage["completion_tokens"]
+        self.callback_intent_tokens["cached_tokens"] += intent_usage.get("cached_tokens", 0)
         intent_latency = callback_result.get("latency_ms", 0)
         self.callback_intent_latency_ms_total += intent_latency
         if intent_latency > 0:
@@ -350,7 +351,6 @@ class ConciergeSession:
             api_key=self.openai_key,
             model=self.utility_model,
             transcript_turns=self.transcript_turns,
-            facts=self.facts,
             callback_topics=final_callback_topics,
             callback_requested=should_schedule_callback,
             guest_name=self._effective_guest_name,
@@ -436,46 +436,77 @@ class ConciergeSession:
             if self.callback_intent_count > 0
             else 0
         )
+
+        # Compute audio duration from buffered PCM chunks
+        sample_rate = self.audio_params.get("sample_rate", 16000)
+        num_channels = self.audio_params.get("num_channels", 1)
+        total_bytes = sum(len(c) for c in self.audio_chunks)
+        audio_duration_seconds = total_bytes / (sample_rate * num_channels * 2) if total_bytes else 0.0
+
+        llm_cached = self.llm_token_tracker.total_cached_tokens
+        cb_cached = self.callback_intent_tokens["cached_tokens"]
+        cs_cached = self.call_summary_tokens.get("cached_tokens", 0)
+
         invocations = [
             {
                 "model_type": "main_llm",
                 "model_name": self.llm_model,
                 "input_tokens": self.llm_token_tracker.total_prompt_tokens,
                 "output_tokens": self.llm_token_tracker.total_completion_tokens,
+                "cached_tokens": llm_cached,
                 "latency_ms": self.llm_token_tracker.avg_latency_ms,
-                "cost_estimate": 0.0,
+                "cost_estimate": compute_llm_cost_inr(
+                    self.llm_model,
+                    self.llm_token_tracker.total_prompt_tokens,
+                    self.llm_token_tracker.total_completion_tokens,
+                    llm_cached,
+                ),
             },
             {
                 "model_type": "callback_intent",
                 "model_name": self.utility_model,
                 "input_tokens": self.callback_intent_tokens["prompt_tokens"],
                 "output_tokens": self.callback_intent_tokens["completion_tokens"],
+                "cached_tokens": cb_cached,
                 "latency_ms": avg_callback_latency_ms,
-                "cost_estimate": 0.0,
+                "cost_estimate": compute_llm_cost_inr(
+                    self.utility_model,
+                    self.callback_intent_tokens["prompt_tokens"],
+                    self.callback_intent_tokens["completion_tokens"],
+                    cb_cached,
+                ),
             },
             {
                 "model_type": "call_summary",
                 "model_name": self.utility_model,
                 "input_tokens": self.call_summary_tokens["prompt_tokens"],
                 "output_tokens": self.call_summary_tokens["completion_tokens"],
+                "cached_tokens": cs_cached,
                 "latency_ms": self.call_summary_latency_ms,
-                "cost_estimate": 0.0,
+                "cost_estimate": compute_llm_cost_inr(
+                    self.utility_model,
+                    self.call_summary_tokens["prompt_tokens"],
+                    self.call_summary_tokens["completion_tokens"],
+                    cs_cached,
+                ),
             },
             {
                 "model_type": "stt",
                 "model_name": "saaras:v3",
-                "input_tokens": 0,
+                "input_tokens": int(audio_duration_seconds * 1000),  # duration in ms
                 "output_tokens": stt_output_chars,
+                "cached_tokens": 0,
                 "latency_ms": 0,
-                "cost_estimate": 0.0,
+                "cost_estimate": compute_stt_cost_inr("saaras:v3", audio_duration_seconds),
             },
             {
                 "model_type": "tts",
                 "model_name": f"{self.tts_model}-{self.selected_speaker}",
                 "input_tokens": tts_input_chars,
                 "output_tokens": 0,
+                "cached_tokens": 0,
                 "latency_ms": 0,
-                "cost_estimate": 0.0,
+                "cost_estimate": compute_tts_cost_inr(self.tts_model, tts_input_chars),
             },
         ]
         await insert_model_invocations(

@@ -55,6 +55,7 @@ ai-hotel-concierge/
     ├── sarvam_runtime.py               # Sarvam STT/TTS service factories
     ├── openai_llm.py                   # OpenAI LLM factory & model resolution
     ├── callback_intent.py              # LLM-based callback intent classification
+    ├── pricing.py                      # Model pricing constants + cost computation (INR)
     ├── language.py                     # Script-based TTS language detection
     ├── paths.py                        # Shared runtime paths & defaults
     └── db/                             # PostgreSQL sub-package
@@ -97,6 +98,7 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `facts_prompt.py` | Loads `hotel-facts.json` + renders system prompt with injected facts |
 | `facts_renderer.py` | Converts facts dict to compact plain-text block (token-efficient alternative to JSON) |
 | `callback_intent.py` | Per-turn OpenAI call to classify if callback is needed |
+| `pricing.py` | Model pricing constants + `compute_llm_cost_inr`, `compute_stt_cost_inr`, `compute_tts_cost_inr` (all costs in INR) |
 | `call_summary.py` | End-of-call summary generation (query + resolution) |
 | `recordings.py` | Persists audio WAV under `recordings/` |
 | `guest_profile.py` | Resolves guest profile: payload-first, then fallback file |
