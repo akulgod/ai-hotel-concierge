@@ -61,21 +61,51 @@ Run the FastAPI server to handle multiple concurrent calls:
 uvicorn server:app --reload --port 8000
 ```
 
-Then start a call by posting to `/join` (requires `DAILY_API_KEY` in `.env`):
+> `DAILY_API_KEY` must be set in `.env` for `POST /join` to work.
+
+#### Starting a call — step by step
+
+**1. Hit `POST /join` to create a room and start the bot:**
 
 ```bash
 curl -X POST http://localhost:8000/join
-# Returns: {"room_url": "https://...", "call_id": "daily-pipecat-..."}
 ```
 
-Open the returned `room_url` in a browser to talk to the concierge. Each request spawns an independent bot. Check active calls:
+Response:
+
+```json
+{
+  "room_url": "https://your-domain.daily.co/abc123xyz",
+  "call_id": "daily-abc123xyz"
+}
+```
+
+**2. Open the `room_url` in your browser.**
+
+The Daily.co prebuilt UI loads. Allow microphone access when prompted, then click **Join**. You are now connected to the concierge bot.
+
+**3. (Optional) Pass guest metadata in the request body:**
+
+```bash
+curl -X POST http://localhost:8000/join \
+  -H "Content-Type: application/json" \
+  -d '{
+    "room number": "204",
+    "guest name": "Priya Sharma",
+    "likes": ["quiet room", "extra towels"]
+  }'
+```
+
+The bot uses this to personalise the greeting and conversation tone.
+
+**4. Check active calls:**
 
 ```bash
 curl http://localhost:8000/calls
-# Returns: {"active_count": 1, "max_concurrent": 5, "active_call_ids": [...]}
+# Returns: {"active_count": 1, "max_concurrent": 5, "active_call_ids": ["daily-abc123xyz"]}
 ```
 
-The server enforces a concurrency cap (`MAX_CONCURRENT_CALLS`, default 5) and returns HTTP 503 when it is reached. At server shutdown, active calls are gracefully cancelled.
+Each `POST /join` spawns an independent bot. The server enforces a concurrency cap (`MAX_CONCURRENT_CALLS`, default 5) and returns HTTP 503 when it is reached. At server shutdown, active calls are gracefully cancelled.
 
 ## Configuration
 

@@ -11,7 +11,7 @@ from typing import Any
 from dotenv import load_dotenv
 from loguru import logger
 
-from pipecat.audio.filters.noisereduce_filter import NoisereduceAudioFilter
+from pipecat.audio.filters.noisereduce_filter import NoisereduceFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
@@ -575,7 +575,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_filter=NoisereduceAudioFilter(),
+            audio_in_filter=NoisereduceFilter(),
         ),
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,

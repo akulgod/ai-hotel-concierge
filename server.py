@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 import aiohttp
 from dotenv import load_dotenv
@@ -21,8 +24,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from loguru import logger
 
-from pipecat.runner.daily import configure as daily_configure
 from pipecat.runner.types import DailyRunnerArguments
+from pipecat.transports.daily.utils import (
+    DailyMeetingTokenParams,
+    DailyMeetingTokenProperties,
+    DailyRESTHelper,
+    DailyRoomParams,
+    DailyRoomProperties,
+)
 
 from ai_hotel_concierge.db.connection import close_pool
 from ai_hotel_concierge.runtime import bot
@@ -34,6 +43,12 @@ DAILY_ROOM_TTL_HOURS: float = float(os.getenv("DAILY_ROOM_TTL_HOURS", "1.0"))
 
 # call_id -> asyncio.Task  (active pipeline tasks)
 _active_calls: dict[str, asyncio.Task] = {}
+
+
+def _room_name_component(value: str, *, default: str, maxlen: int) -> str:
+    """Sanitize a string for use as a Daily room name component (lowercase alphanumeric + hyphens)."""
+    cleaned = re.sub(r"[^a-z0-9]+", "-", value.lower().strip())
+    return (cleaned.strip("-") or default)[:maxlen]
 
 
 # ---------------------------------------------------------------------------
@@ -114,22 +129,33 @@ async def join(request: Request):
     except Exception:
         body = {}
 
-    # Create a fresh Daily room and token.
+    # Build a structured room name mirroring the local recording path:
+    # hotel-{DDMMYY}-{guest}-{room}  (e.g. hotel-270226-priya-204)
+    date_str = datetime.utcnow().strftime("%d%m%y")
+    guest_slug = _room_name_component(str(body.get("guest name", "")), default="guest", maxlen=10)
+    room_slug = _room_name_component(str(body.get("room number", "")), default="room", maxlen=8)
+    room_name = f"hotel-{date_str}-{guest_slug}-{room_slug}"
+
+    # Create a fresh Daily room and token with cloud recording enabled.
+    # enable_recording="cloud" on the room permits recording; start_cloud_recording=True
+    # on the token triggers it automatically when the bot joins.
+    room_properties = DailyRoomProperties(
+        enable_recording="cloud",
+        exp=time.time() + (DAILY_ROOM_TTL_HOURS * 60 * 60),
+        eject_at_room_exp=True,
+    )
+    token_properties = DailyMeetingTokenProperties(start_cloud_recording=True)
     async with aiohttp.ClientSession() as session:
-        config = await daily_configure(
-            session,
-            api_key=daily_api_key,
-            room_exp_duration=DAILY_ROOM_TTL_HOURS,
+        rest = DailyRESTHelper(daily_api_key=daily_api_key, aiohttp_session=session)
+        room = await rest.create_room(DailyRoomParams(name=room_name, properties=room_properties))
+        token = await rest.get_token(
+            room.url,
+            expiry_time=DAILY_ROOM_TTL_HOURS * 60 * 60,
+            params=DailyMeetingTokenParams(properties=token_properties),
         )
 
-    room_url: str = config.room_url
-    token: str = config.token
-
-    # Derive a call_id from the room name (matches resolve_call_id logic).
-    from ai_hotel_concierge.call_context import extract_room_name, sanitize_identifier
-
-    room_name = sanitize_identifier(extract_room_name(room_url))
-    call_id = f"daily-{room_name}" if room_name else room_url
+    room_url: str = room.url
+    call_id = f"daily-{room_name}"
 
     # Build runner arguments — `body` carries guest metadata through to
     # extract_participant_metadata() inside the pipeline.
