@@ -105,8 +105,9 @@ CREATE TABLE IF NOT EXISTS model_invocations (
     model_name      TEXT             NOT NULL,
     input_tokens    BIGINT           NOT NULL DEFAULT 0,
     output_tokens   BIGINT           NOT NULL DEFAULT 0,
+    cached_tokens   BIGINT           NOT NULL DEFAULT 0,
     latency_ms      INTEGER          NOT NULL DEFAULT 0,
-    cost_estimate   DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    cost_estimate   DOUBLE PRECISION NOT NULL DEFAULT 0.0,  -- in INR
     timestamp       TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
 

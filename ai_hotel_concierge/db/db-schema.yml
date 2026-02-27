@@ -70,6 +70,7 @@ entities:
       model_name: string
       input_tokens: bigint
       output_tokens: bigint
+      cached_tokens: bigint
       latency_ms: integer
       cost_estimate: float
       timestamp: timestamp

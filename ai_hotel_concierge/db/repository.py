@@ -135,7 +135,7 @@ async def insert_model_invocations(
     """Batch-insert model invocation records.
 
     Each dict in *invocations* should have keys:
-        model_type, model_name, input_tokens, output_tokens, latency_ms, cost_estimate
+        model_type, model_name, input_tokens, output_tokens, cached_tokens, latency_ms, cost_estimate
     """
     if not invocations:
         return
@@ -150,13 +150,14 @@ async def insert_model_invocations(
                 inv.get("output_tokens", 0),
                 inv.get("latency_ms", 0),
                 inv.get("cost_estimate", 0.0),
+                inv.get("cached_tokens", 0),
             ))
         await pool.executemany(
             """
             INSERT INTO model_invocations
                 (call_id, model_type, model_name, input_tokens, output_tokens,
-                 latency_ms, cost_estimate)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 latency_ms, cost_estimate, cached_tokens)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             """,
             rows,
         )
