@@ -15,6 +15,7 @@ import asyncio
 import os
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -134,7 +135,8 @@ async def join(request: Request):
     date_str = datetime.utcnow().strftime("%d%m%y")
     guest_slug = _room_name_component(str(body.get("guest name", "")), default="guest", maxlen=10)
     room_slug = _room_name_component(str(body.get("room number", "")), default="room", maxlen=8)
-    room_name = f"hotel-{date_str}-{guest_slug}-{room_slug}"
+    suffix = uuid.uuid4().hex[:4]
+    room_name = f"hotel-{date_str}-{guest_slug}-{room_slug}-{suffix}"
 
     # Create a fresh Daily room and token with cloud recording enabled.
     # enable_recording="cloud" on the room permits recording; start_cloud_recording=True
