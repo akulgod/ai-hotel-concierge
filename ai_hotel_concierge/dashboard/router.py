@@ -144,11 +144,15 @@ async def calls_list(
     to_date: Optional[str] = Query(None, alias="to"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    sort_by: str = Query("call_start"),
+    sort_dir: str = Query("desc"),
 ):
     """Return a paginated list of calls for the call log table."""
     from_dt, to_dt = _parse_range(from_date, to_date)
     pool = await get_pool()
-    data = await fetch_calls_list(pool, from_dt, to_dt, limit=limit, offset=offset)
+    data = await fetch_calls_list(
+        pool, from_dt, to_dt, limit=limit, offset=offset, sort_by=sort_by, sort_dir=sort_dir
+    )
     # Enrich each call with a parsed guest name
     for call in data["calls"]:
         call["guest_name"] = _extract_guest_name(call["call_id"])
