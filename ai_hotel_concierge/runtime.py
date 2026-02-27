@@ -70,7 +70,6 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     facts = load_hotel_facts()
     system_content = build_concierge_system_prompt(facts)
     logger.info("Using OpenAI LLM model '{}'", llm_model)
-    logger.info("LLM MODEL: {}", llm_model.upper())
     logger.info("Using OpenAI utility model '{}' for callback intent and call summary", utility_model)
     logger.info("LLM context sliding window: {} turns", context_max_turns)
 

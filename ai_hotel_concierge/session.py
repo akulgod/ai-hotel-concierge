@@ -145,6 +145,9 @@ class ConciergeSession:
         self.empty_response_retry_for_last_query = False
         self.resolved_guest_profile: GuestProfile | None = None
         self.call_start_time: datetime | None = None
+        # Effective guest identity resolved in on_client_connected; defaults used as fallback
+        self._effective_guest_name: str = "Guest"
+        self._effective_room_number: str = "unknown-room"
         self.callback_intent_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
         self.callback_intent_latency_ms_total: int = 0
         self.callback_intent_count: int = 0
@@ -161,13 +164,13 @@ class ConciergeSession:
             call_start_body=getattr(self.runner_args, "body", {}),
             fallback_path=self.call_start_profile_path,
         )
-        effective_guest_name, effective_room_number, effective_likes = _build_effective_guest_context(
-            self.participant_context, self.resolved_guest_profile
+        self._effective_guest_name, self._effective_room_number, effective_likes = (
+            _build_effective_guest_context(self.participant_context, self.resolved_guest_profile)
         )
-        if not self.participant_context["participant_name"] and effective_guest_name != "Guest":
-            self.participant_context["participant_name"] = effective_guest_name
-        if not self.participant_context["room_number"] and effective_room_number != "unknown-room":
-            self.participant_context["room_number"] = effective_room_number
+        if not self.participant_context["participant_name"] and self._effective_guest_name != "Guest":
+            self.participant_context["participant_name"] = self._effective_guest_name
+        if not self.participant_context["room_number"] and self._effective_room_number != "unknown-room":
+            self.participant_context["room_number"] = self._effective_room_number
         logger.info(
             "Client connected: participant_id={} participant_name={} from_number={} room_number={}",
             self.participant_context["participant_id"],
@@ -176,8 +179,8 @@ class ConciergeSession:
             self.participant_context["room_number"] or "-",
         )
         personalization_profile = {
-            "room_number": effective_room_number,
-            "guest_name": effective_guest_name,
+            "room_number": self._effective_room_number,
+            "guest_name": self._effective_guest_name,
             "likes": effective_likes,
         }
         self.messages.append(
@@ -338,9 +341,6 @@ class ConciergeSession:
         logger.info("Client disconnected")
         await self.audiobuffer.stop_recording()
         await self.task.cancel()
-        effective_guest_name, effective_room_number, _ = _build_effective_guest_context(
-            self.participant_context, self.resolved_guest_profile
-        )
         should_schedule_callback = (
             bool(self.pending_callback_topics) and not self.callback_cancelled_by_guest
         )
@@ -353,8 +353,8 @@ class ConciergeSession:
             facts=self.facts,
             callback_topics=final_callback_topics,
             callback_requested=should_schedule_callback,
-            guest_name=effective_guest_name,
-            room_number=effective_room_number,
+            guest_name=self._effective_guest_name,
+            room_number=self._effective_room_number,
         )
         summary = summary_result["summary"]
         self.call_summary_tokens = summary_result["token_usage"]
@@ -366,117 +366,134 @@ class ConciergeSession:
             call_id=self.call_id,
             audio_chunks=self.audio_chunks,
             audio_params=self.audio_params,
-            participant_name=effective_guest_name,
-            room_number=effective_room_number,
+            participant_name=self._effective_guest_name,
+            room_number=self._effective_room_number,
         )
 
-        # --- Database persistence ---
+        await self._persist_to_db(
+            call_end_time=call_end_time,
+            audio_path=audio_path,
+            summary=summary,
+            should_schedule_callback=should_schedule_callback,
+            final_callback_topics=final_callback_topics,
+        )
+
+    async def _persist_to_db(
+        self,
+        *,
+        call_end_time: datetime,
+        audio_path: str | None,
+        summary: dict[str, Any],
+        should_schedule_callback: bool,
+        final_callback_topics: list[str],
+    ) -> None:
+        """Write all end-of-call records to the database."""
         pool = await get_pool()
         if pool is None:
             logger.warning(
                 "No DB pool available; skipping database writes for call_id={}", self.call_id
             )
-        else:
-            effective_start = self.call_start_time or call_end_time
+            return
 
-            await insert_call(
-                pool,
-                call_id=self.call_id,
-                room_number=effective_room_number,
-                call_start_time=effective_start,
-                call_end_time=call_end_time,
-                handled_by=self.llm_model,
-                status="completed",
-                primary_intent=summary["query"],
-                resolution_summary=summary["resolution_provided"],
-                callback_requested=should_schedule_callback,
-            )
-            await insert_call_messages(
-                pool,
-                call_id=self.call_id,
-                transcript_turns=self.transcript_turns,
-            )
-            await insert_call_recording(
-                pool,
-                call_id=self.call_id,
-                audio_path=audio_path,
-                transcript_turns=self.transcript_turns,
-            )
+        effective_start = self.call_start_time or call_end_time
 
-            # Build model invocation records
-            stt_output_chars = sum(
-                len(t.get("content", "") or "")
-                for t in self.transcript_turns
-                if t.get("role") == "user"
-            )
-            tts_input_chars = sum(
-                len(t.get("content", "") or "")
-                for t in self.transcript_turns
-                if t.get("role") == "assistant"
-            )
-            avg_callback_latency_ms = (
-                self.callback_intent_latency_ms_total // self.callback_intent_count
-                if self.callback_intent_count > 0
-                else 0
-            )
-            invocations = [
-                {
-                    "model_type": "main_llm",
-                    "model_name": self.llm_model,
-                    "input_tokens": self.llm_token_tracker.total_prompt_tokens,
-                    "output_tokens": self.llm_token_tracker.total_completion_tokens,
-                    "latency_ms": self.llm_token_tracker.avg_latency_ms,
-                    "cost_estimate": 0.0,
-                },
-                {
-                    "model_type": "callback_intent",
-                    "model_name": self.utility_model,
-                    "input_tokens": self.callback_intent_tokens["prompt_tokens"],
-                    "output_tokens": self.callback_intent_tokens["completion_tokens"],
-                    "latency_ms": avg_callback_latency_ms,
-                    "cost_estimate": 0.0,
-                },
-                {
-                    "model_type": "call_summary",
-                    "model_name": self.utility_model,
-                    "input_tokens": self.call_summary_tokens["prompt_tokens"],
-                    "output_tokens": self.call_summary_tokens["completion_tokens"],
-                    "latency_ms": self.call_summary_latency_ms,
-                    "cost_estimate": 0.0,
-                },
-                {
-                    "model_type": "stt",
-                    "model_name": "saaras:v3",
-                    "input_tokens": 0,
-                    "output_tokens": stt_output_chars,
-                    "latency_ms": 0,
-                    "cost_estimate": 0.0,
-                },
-                {
-                    "model_type": "tts",
-                    "model_name": f"{self.tts_model}-{self.selected_speaker}",
-                    "input_tokens": tts_input_chars,
-                    "output_tokens": 0,
-                    "latency_ms": 0,
-                    "cost_estimate": 0.0,
-                },
-            ]
-            await insert_model_invocations(
+        await insert_call(
+            pool,
+            call_id=self.call_id,
+            room_number=self._effective_room_number,
+            call_start_time=effective_start,
+            call_end_time=call_end_time,
+            handled_by=self.llm_model,
+            status="completed",
+            primary_intent=summary["query"],
+            resolution_summary=summary["resolution_provided"],
+            callback_requested=should_schedule_callback,
+        )
+        await insert_call_messages(
+            pool,
+            call_id=self.call_id,
+            transcript_turns=self.transcript_turns,
+        )
+        await insert_call_recording(
+            pool,
+            call_id=self.call_id,
+            audio_path=audio_path,
+            transcript_turns=self.transcript_turns,
+        )
+
+        stt_output_chars = sum(
+            len(t.get("content", "") or "")
+            for t in self.transcript_turns
+            if t.get("role") == "user"
+        )
+        tts_input_chars = sum(
+            len(t.get("content", "") or "")
+            for t in self.transcript_turns
+            if t.get("role") == "assistant"
+        )
+        avg_callback_latency_ms = (
+            self.callback_intent_latency_ms_total // self.callback_intent_count
+            if self.callback_intent_count > 0
+            else 0
+        )
+        invocations = [
+            {
+                "model_type": "main_llm",
+                "model_name": self.llm_model,
+                "input_tokens": self.llm_token_tracker.total_prompt_tokens,
+                "output_tokens": self.llm_token_tracker.total_completion_tokens,
+                "latency_ms": self.llm_token_tracker.avg_latency_ms,
+                "cost_estimate": 0.0,
+            },
+            {
+                "model_type": "callback_intent",
+                "model_name": self.utility_model,
+                "input_tokens": self.callback_intent_tokens["prompt_tokens"],
+                "output_tokens": self.callback_intent_tokens["completion_tokens"],
+                "latency_ms": avg_callback_latency_ms,
+                "cost_estimate": 0.0,
+            },
+            {
+                "model_type": "call_summary",
+                "model_name": self.utility_model,
+                "input_tokens": self.call_summary_tokens["prompt_tokens"],
+                "output_tokens": self.call_summary_tokens["completion_tokens"],
+                "latency_ms": self.call_summary_latency_ms,
+                "cost_estimate": 0.0,
+            },
+            {
+                "model_type": "stt",
+                "model_name": "saaras:v3",
+                "input_tokens": 0,
+                "output_tokens": stt_output_chars,
+                "latency_ms": 0,
+                "cost_estimate": 0.0,
+            },
+            {
+                "model_type": "tts",
+                "model_name": f"{self.tts_model}-{self.selected_speaker}",
+                "input_tokens": tts_input_chars,
+                "output_tokens": 0,
+                "latency_ms": 0,
+                "cost_estimate": 0.0,
+            },
+        ]
+        await insert_model_invocations(
+            pool,
+            call_id=self.call_id,
+            invocations=invocations,
+        )
+        if should_schedule_callback:
+            await insert_call_action(
                 pool,
                 call_id=self.call_id,
-                invocations=invocations,
+                department="front_desk",
+                action_type="manager_callback",
+                extracted_details={
+                    "topics": final_callback_topics,
+                    "requested_by_guest": self.callback_requested_by_guest,
+                    "critical_unresolved": self.critical_unresolved_seen,
+                    "guest_name": self._effective_guest_name,
+                },
+                idempotency_key=f"{self.call_id}:manager_callback",
             )
-            if should_schedule_callback:
-                await insert_call_action(
-                    pool,
-                    call_id=self.call_id,
-                    department="front_desk",
-                    action_type="manager_callback",
-                    extracted_details={
-                        "topics": final_callback_topics,
-                        "requested_by_guest": self.callback_requested_by_guest,
-                        "critical_unresolved": self.critical_unresolved_seen,
-                        "guest_name": effective_guest_name,
-                    },
-                    idempotency_key=f"{self.call_id}:manager_callback",
-                )
