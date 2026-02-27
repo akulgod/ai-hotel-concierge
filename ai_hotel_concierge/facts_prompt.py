@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ai_hotel_concierge.facts_renderer import render_facts_as_text
 from ai_hotel_concierge.paths import HOTEL_FACTS_PATH, SYSTEM_PROMPT_TEMPLATE_PATH
 
 
@@ -42,7 +43,7 @@ def load_system_prompt_template(path: Path = SYSTEM_PROMPT_TEMPLATE_PATH) -> str
 
 
 def build_concierge_system_prompt(facts: dict[str, Any]) -> str:
-    facts_text = json.dumps(facts, indent=2, ensure_ascii=False)
+    facts_text = render_facts_as_text(facts)
     callback_instruction = (
         "For unsupported non-critical requests, say a brief polite no and continue helping with "
         "what you can. Mention manager callback only if the guest explicitly asks for a manager "

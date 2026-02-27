@@ -47,6 +47,7 @@ ai-hotel-concierge/
     ├── runtime.py                      # Pipeline orchestration (lean: setup + wiring)
     ├── session.py                      # ConciergeSession: per-call state + event handlers
     ├── facts_prompt.py                 # Hotel facts loading & system prompt rendering
+    ├── facts_renderer.py               # Renders facts dict as compact plain-text for token efficiency
     ├── call_summary.py                 # End-of-call summary generation
     ├── call_context.py                 # Call ID & participant metadata extraction
     ├── recordings.py                   # Session JSON + audio WAV persistence
@@ -94,6 +95,7 @@ Guest (browser) ──WebRTC──▶ Daily.co Transport
 | `runtime.py` | Lean orchestrator: env setup, service factories, pipeline wiring |
 | `session.py` | `ConciergeSession`: all per-call state + event handler methods |
 | `facts_prompt.py` | Loads `hotel-facts.json` + renders system prompt with injected facts |
+| `facts_renderer.py` | Converts facts dict to compact plain-text block (token-efficient alternative to JSON) |
 | `callback_intent.py` | Per-turn OpenAI call to classify if callback is needed |
 | `call_summary.py` | End-of-call summary generation (query + resolution) |
 | `recordings.py` | Persists audio WAV under `recordings/` |
