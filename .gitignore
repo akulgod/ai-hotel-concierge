@@ -15,8 +15,8 @@ __pycache__/
 dist/
 build/
 
-# Claude
-.claude
+# Claude — ignore local/machine-specific files only; settings.json and launch.json are committed
+.claude/settings.local.json
 
 # IDE
 .idea/
