@@ -145,7 +145,15 @@ async def fetch_timeseries(
         return defaults
 
 
-_CALLS_LIST_SQL = """
+# Whitelisted sort columns — values are safe SQL expressions (no user input reaches the query)
+_SORT_COLUMNS: dict[str, str] = {
+    "call_start": "c.call_start_time",
+    "guest_name": "c.call_id",       # guest slug is embedded in call_id
+    "room": "c.room_number",
+    "status": "c.status",
+}
+
+_CALLS_LIST_SQL_TMPL = """
 SELECT
     c.call_id,
     c.call_start_time,
@@ -163,9 +171,15 @@ LEFT JOIN (
 ) mi ON mi.call_id = c.call_id
 WHERE c.call_start_time >= $1
   AND c.call_start_time <  $2
-ORDER BY c.call_start_time DESC
+ORDER BY {order_col} {order_dir}
 LIMIT $3 OFFSET $4;
 """
+
+
+def _build_calls_list_sql(sort_by: str, sort_dir: str) -> str:
+    col = _SORT_COLUMNS.get(sort_by, "c.call_start_time")
+    direction = "ASC" if sort_dir.upper() == "ASC" else "DESC"
+    return _CALLS_LIST_SQL_TMPL.format(order_col=col, order_dir=direction)
 
 _CALLS_COUNT_SQL = """
 SELECT COUNT(*) AS total
@@ -195,6 +209,8 @@ async def fetch_calls_list(
     to_dt: datetime,
     limit: int = 50,
     offset: int = 0,
+    sort_by: str = "call_start",
+    sort_dir: str = "desc",
 ) -> dict[str, Any]:
     """Return a paginated list of calls for the call log table."""
     defaults: dict[str, Any] = {"total": 0, "calls": []}
@@ -203,7 +219,8 @@ async def fetch_calls_list(
     try:
         total_row = await pool.fetchrow(_CALLS_COUNT_SQL, from_dt, to_dt)
         total = int(total_row["total"]) if total_row else 0
-        rows = await pool.fetch(_CALLS_LIST_SQL, from_dt, to_dt, limit, offset)
+        sql = _build_calls_list_sql(sort_by, sort_dir)
+        rows = await pool.fetch(sql, from_dt, to_dt, limit, offset)
         calls = []
         for idx, row in enumerate(rows, start=offset + 1):
             dur = row["duration_seconds"]
