@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Talk to the Concierge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #f8f7f4; }
+    .spinner {
+      border: 3px solid #e8e4de;
+      border-top-color: #1a3a2a;
+      border-radius: 50%;
+      width: 18px; height: 18px;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+      vertical-align: middle;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="min-h-screen font-sans text-gray-800 flex flex-col">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-gray-200 px-6 py-4 flex items-center gap-3">
+    <div class="w-8 h-8 rounded flex items-center justify-center text-white text-sm font-bold flex-shrink-0" style="background:#1a3a2a;">C</div>
+    <div>
+      <h1 class="text-base font-semibold text-gray-900 leading-tight">AI Hotel Concierge</h1>
+      <p class="text-xs text-gray-500">Voice-powered front desk assistant</p>
+    </div>
+  </header>
+
+  <!-- Main -->
+  <main class="flex-1 flex items-center justify-center px-4 py-12">
+    <div class="bg-white border border-gray-200 rounded-xl shadow-sm w-full max-w-md px-8 py-10">
+
+      <!-- Intro -->
+      <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Get started</p>
+      <h2 class="text-2xl font-bold text-gray-900 mb-2">Talk to the Concierge</h2>
+      <p class="text-sm text-gray-500 mb-8">
+        Enter your details below to connect with the hotel concierge.
+        You can ask questions in any language.
+      </p>
+
+      <!-- Form -->
+      <form id="join-form" novalidate>
+        <div class="space-y-5">
+
+          <div>
+            <label for="guest-name" class="block text-sm font-medium text-gray-700 mb-1.5">Your Name</label>
+            <input
+              id="guest-name"
+              type="text"
+              placeholder="e.g. Priya Sharma"
+              autocomplete="name"
+              class="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900
+                     placeholder-gray-400 focus:outline-none focus:border-green-900 focus:ring-1
+                     focus:ring-green-900 transition-colors"
+            />
+          </div>
+
+          <div>
+            <label for="room-number" class="block text-sm font-medium text-gray-700 mb-1.5">Room Number</label>
+            <input
+              id="room-number"
+              type="text"
+              placeholder="e.g. 204"
+              autocomplete="off"
+              class="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900
+                     placeholder-gray-400 focus:outline-none focus:border-green-900 focus:ring-1
+                     focus:ring-green-900 transition-colors"
+            />
+          </div>
+
+        </div>
+
+        <!-- Error banner (hidden by default) -->
+        <div id="error-banner"
+             class="hidden mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        </div>
+
+        <!-- Submit button -->
+        <button
+          id="join-btn"
+          type="submit"
+          disabled
+          class="mt-6 w-full flex items-center justify-center gap-2 text-white
+                 text-sm font-semibold py-3 rounded-lg transition-opacity
+                 disabled:opacity-40 disabled:cursor-not-allowed"
+          style="background:#1a3a2a;"
+          onmouseover="if(!this.disabled) this.style.opacity='0.88';"
+          onmouseout="this.style.opacity='1';"
+        >
+          <span id="btn-label">Join Call</span>
+          <span id="btn-spinner" class="spinner hidden"></span>
+        </button>
+
+      </form>
+    </div>
+  </main>
+
+  <script>
+    const nameInput   = document.getElementById('guest-name');
+    const roomInput   = document.getElementById('room-number');
+    const joinBtn     = document.getElementById('join-btn');
+    const errorBanner = document.getElementById('error-banner');
+    const btnLabel    = document.getElementById('btn-label');
+    const btnSpinner  = document.getElementById('btn-spinner');
+
+    function syncButton() {
+      const ready = nameInput.value.trim().length > 0 && roomInput.value.trim().length > 0;
+      joinBtn.disabled = !ready;
+    }
+
+    nameInput.addEventListener('input', syncButton);
+    roomInput.addEventListener('input', syncButton);
+
+    function showError(message) {
+      errorBanner.textContent = message;
+      errorBanner.classList.remove('hidden');
+    }
+
+    function clearError() {
+      errorBanner.classList.add('hidden');
+      errorBanner.textContent = '';
+    }
+
+    function setLoading(on) {
+      joinBtn.disabled = on;
+      btnLabel.textContent = on ? 'Connecting…' : 'Join Call';
+      if (on) btnSpinner.classList.remove('hidden');
+      else     btnSpinner.classList.add('hidden');
+    }
+
+    document.getElementById('join-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearError();
+      setLoading(true);
+
+      const guestName  = nameInput.value.trim();
+      const roomNumber = roomInput.value.trim();
+
+      try {
+        const res = await fetch('/join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ 'guest name': guestName, 'room number': roomNumber }),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          window.location.href = data.room_url;
+          return;
+        }
+
+        const data = await res.json();
+
+        if (res.status === 503) {
+          showError('The concierge is currently busy. Please try again in a moment.');
+        } else if (res.status === 500) {
+          showError('Server configuration error. Please contact the front desk.');
+        } else {
+          showError(data.detail || 'An unexpected error occurred. Please try again.');
+        }
+      } catch {
+        showError('Could not reach the server. Please check your connection and try again.');
+      }
+
+      setLoading(false);
+      syncButton();
+    });
+  </script>
+</body>
+</html>

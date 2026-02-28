@@ -98,6 +98,11 @@ async def transcript_page(call_id: str):
     return FileResponse(_STATIC / "transcript.html", media_type="text/html")
 
 
+@router.get("/start-session", include_in_schema=False)
+async def start_session_page():
+    return FileResponse(_STATIC / "start-session.html", media_type="text/html")
+
+
 # ---------------------------------------------------------------------------
 # GET /api/metrics/summary
 # ---------------------------------------------------------------------------
