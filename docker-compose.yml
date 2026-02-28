@@ -18,5 +18,35 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./ai_hotel_concierge/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
 
+  server:
+    build: .
+    command: uvicorn server:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./recordings:/app/recordings
+    restart: unless-stopped
+
+  bot:
+    build: .
+    command: python bot.py
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./recordings:/app/recordings
+    restart: "no"
+
 volumes:
   postgres_data:
