@@ -11,13 +11,50 @@ A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** f
 - **Manager escalation**: Callback is queued only for explicit manager requests or unresolved critical issues (access/lockout, safety, medical urgency, payment/billing blockers).
 - **Recording**: Each call is stored under `recordings/DD-MM-YY/<customer_name>/<room_number>/` with files named `<call_id>-session.json` and `<call_id>-audio.wav`.
 
+## Quick start with Docker Compose
+
+The fastest way to run everything (PostgreSQL + FastAPI server) with no manual dependency installation:
+
+1. Copy the env file and fill in your API keys:
+
+   ```bash
+   cp .env.example .env
+   # Set SARVAM_API_KEY, OPENAI_API_KEY, DAILY_API_KEY, and the POSTGRES_* vars
+   ```
+
+2. Build and start all services:
+
+   ```bash
+   docker compose up --build
+   ```
+
+3. The server is ready at `http://localhost:8000`. Start a call by hitting `POST /join`:
+
+   ```bash
+   curl -X POST http://localhost:8000/join
+   # Returns a room_url — open it in your browser to talk to the concierge
+   ```
+
+<details>
+<summary>Deploying on GCP</summary>
+
+**Compute Engine VM**: Docker Compose runs as-is on any Compute Engine VM — no changes needed.
+
+**Cloud Run**: Cloud Run has no native Compose support. Deploy only the `server` container image
+to Cloud Run (push to Artifact Registry first), and replace the PostgreSQL service with Cloud SQL.
+The `bot` CLI mode is not well-suited for Cloud Run as it is a blocking single-call process.
+
+</details>
+
+---
+
 ## Prerequisites
 
 - **Python 3.10, 3.11, or 3.12** (3.14 is not yet supported by Pipecat dependencies.)
 - **Sarvam API key** from [dashboard.sarvam.ai](https://dashboard.sarvam.ai/).
 - **OpenAI API key** from [platform.openai.com](https://platform.openai.com/).
 
-## Setup
+## Setup (manual — without Docker)
 
 1. Clone or open this repo and create a virtual environment:
 
@@ -132,7 +169,8 @@ The bot writes call data to a local PostgreSQL 16 database alongside the existin
 1. Start the container (schema is applied automatically on first start):
 
    ```bash
-   docker compose up -d postgres
+   docker compose up -d postgres        # DB only
+   # or: docker compose up --build -d   # full stack (see above)
    ```
 
 2. Verify it is healthy:
