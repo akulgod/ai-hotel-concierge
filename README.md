@@ -28,21 +28,12 @@ The fastest way to run everything (PostgreSQL + server + bot) with no manual dep
    docker compose up --build
    ```
 
-3. The server is ready at `http://localhost:8000`. For the bot, check the logs for the room URL:
+3. The server is ready at `http://localhost:8000`. Start a call by hitting `POST /join`:
 
    ```bash
-   docker compose logs bot
+   curl -X POST http://localhost:8000/join
+   # Returns a room_url — open it in your browser to talk to the concierge
    ```
-
-4. To start a new bot call after the previous one ended:
-
-   ```bash
-   docker compose restart bot
-   ```
-
-> **Note**: The `bot` service exits automatically after one call completes (`restart: "no"`). Use
-> `docker compose restart bot` for each subsequent demo call. The `server` service handles multiple
-> concurrent calls and stays running.
 
 <details>
 <summary>Deploying on GCP</summary>

@@ -34,19 +34,6 @@ services:
       - ./recordings:/app/recordings
     restart: unless-stopped
 
-  bot:
-    build: .
-    command: python bot.py
-    env_file: .env
-    environment:
-      POSTGRES_HOST: postgres
-      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB}"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    volumes:
-      - ./recordings:/app/recordings
-    restart: "no"
 
 volumes:
   postgres_data:
