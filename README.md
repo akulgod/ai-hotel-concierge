@@ -13,7 +13,7 @@ A cost-effective prototype voice agent for hotel concierge using **Sarvam AI** f
 
 ## Quick start with Docker Compose
 
-The fastest way to run everything (PostgreSQL + server + bot) with no manual dependency installation:
+The fastest way to run everything (PostgreSQL + FastAPI server) with no manual dependency installation:
 
 1. Copy the env file and fill in your API keys:
 
