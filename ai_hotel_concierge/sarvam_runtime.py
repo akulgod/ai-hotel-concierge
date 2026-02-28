@@ -6,9 +6,12 @@ import os
 import random
 
 from loguru import logger
+from pipecat.services.sarvam._sdk import sdk_headers
 from pipecat.services.sarvam.stt import SarvamSTTService
 from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transcriptions.language import Language
+from websockets.asyncio.client import connect as websocket_connect
+from websockets.protocol import State
 
 from ai_hotel_concierge.paths import DEFAULT_TTS_MODEL
 
@@ -61,6 +64,35 @@ def choose_session_tts_speaker(tts_model: str) -> str:
     return selected
 
 
+class _SarvamTTSServiceNoAutoPing(SarvamTTSService):
+    """SarvamTTSService with the websockets library's built-in keepalive disabled.
+
+    Cloud Run can drop or delay transport-level WebSocket ping/pong frames, causing
+    the connection to close with 1011 "keepalive ping timeout". Disabling websockets'
+    automatic pings (ping_interval=None) avoids the conflict; Sarvam's own application-
+    level keepalive (sent by _keepalive_task_handler every 20s) keeps the connection alive.
+    """
+
+    async def _connect_websocket(self):
+        try:
+            if self._websocket and self._websocket.state is State.OPEN:
+                return
+            self._websocket = await websocket_connect(
+                self._websocket_url,
+                additional_headers={"api-subscription-key": self._api_key, **sdk_headers()},
+                ping_interval=None,
+            )
+            logger.debug("Connected to Sarvam TTS Websocket (auto-ping disabled)")
+            await self._send_config()
+            await self._call_event_handler("on_connected")
+        except Exception as e:
+            await self.push_error(
+                error_msg=f"Error connecting to Sarvam TTS Websocket: {e}", exception=e
+            )
+            self._websocket = None
+            await self._call_event_handler("on_connection_error", f"{e}")
+
+
 def create_sarvam_stt_service(api_key: str, model: str = "saaras:v3") -> SarvamSTTService:
     """Create STT service with explicit SDK-aligned parameter object."""
     return SarvamSTTService(
@@ -79,7 +111,7 @@ def create_sarvam_tts_service(
 ) -> SarvamTTSService:
     """Create TTS service with explicit SDK-aligned parameter object."""
     language = _TTS_LANGUAGE_MAP.get(target_language_code, Language.EN_IN)
-    return SarvamTTSService(
+    return _SarvamTTSServiceNoAutoPing(
         api_key=api_key,
         model=model,
         voice_id=voice_id,
