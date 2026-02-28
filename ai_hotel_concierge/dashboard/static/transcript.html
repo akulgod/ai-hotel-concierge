@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transcript — Concierge</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #f8f7f4; }
+    .bubble-user {
+      background: #fff;
+      border: 1px solid #e8e4de;
+      border-radius: 16px 16px 16px 4px;
+    }
+    .bubble-assistant {
+      background: #1a3a2a;
+      color: #fff;
+      border-radius: 16px 16px 4px 16px;
+    }
+    .bubble-assistant .ts { color: rgba(255,255,255,0.55); }
+    .bubble-user .ts { color: #9ca3af; }
+    .spinner {
+      border: 3px solid #e8e4de; border-top-color: #1a3a2a;
+      border-radius: 50%; width: 20px; height: 20px;
+      animation: spin 0.7s linear infinite; display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="min-h-screen font-sans text-gray-800">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <a href="/calls-log" class="text-gray-400 hover:text-green-900 transition-colors mr-1" title="Back to call log">
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+        </svg>
+      </a>
+      <div class="w-8 h-8 bg-green-900 rounded flex items-center justify-center text-white text-sm font-bold">C</div>
+      <div>
+        <h1 class="text-lg font-semibold text-gray-900 leading-tight">Call Transcript</h1>
+        <p class="text-xs text-gray-400 font-mono mt-0.5" id="call-id-label"></p>
+      </div>
+    </div>
+    <div class="text-xs text-gray-400 text-right">
+      <span id="msg-count"></span>
+    </div>
+  </header>
+
+  <!-- Main -->
+  <main class="max-w-2xl mx-auto px-4 py-8">
+
+    <!-- Loading -->
+    <div id="loading" class="flex items-center gap-2 text-sm text-gray-400 mb-4">
+      <span class="spinner"></span> Loading transcript…
+    </div>
+
+    <!-- Empty state -->
+    <div id="empty-msg" class="hidden text-center py-20 text-gray-400">
+      <p class="text-4xl mb-3">🔇</p>
+      <p class="text-sm">No transcript available for this call.</p>
+    </div>
+
+    <!-- Messages -->
+    <div id="messages" class="space-y-4"></div>
+
+  </main>
+
+  <script>
+    function callIdFromPath() {
+      // URL: /transcript/{call_id}  — call_id may contain slashes
+      const prefix = '/transcript/';
+      return decodeURIComponent(window.location.pathname.slice(prefix.length));
+    }
+
+    function formatTs(iso) {
+      if (!iso) return '';
+      try {
+        return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+      } catch { return ''; }
+    }
+
+    function escHtml(str) {
+      return (str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    async function loadTranscript() {
+      const callId = callIdFromPath();
+      document.getElementById('call-id-label').textContent = callId;
+
+      try {
+        const res  = await fetch(`/api/transcript/${encodeURIComponent(callId)}`);
+        const data = await res.json();
+        renderMessages(data.messages || []);
+      } catch (err) {
+        console.error('Transcript fetch error:', err);
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('empty-msg').classList.remove('hidden');
+      }
+      document.getElementById('loading').style.display = 'none';
+    }
+
+    function renderMessages(messages) {
+      const container = document.getElementById('messages');
+      const emptyMsg  = document.getElementById('empty-msg');
+
+      if (!messages || messages.length === 0) {
+        emptyMsg.classList.remove('hidden');
+        return;
+      }
+
+      document.getElementById('msg-count').textContent = `${messages.length} messages`;
+
+      for (const msg of messages) {
+        const isAssistant = msg.speaker === 'assistant';
+        const wrapper = document.createElement('div');
+        wrapper.className = `flex ${isAssistant ? 'justify-end' : 'justify-start'}`;
+
+        const bubble = document.createElement('div');
+        bubble.className = `max-w-[85%] px-4 py-3 ${isAssistant ? 'bubble-assistant' : 'bubble-user'}`;
+
+        const label = document.createElement('p');
+        label.className = `text-xs font-semibold mb-1 ${isAssistant ? 'text-green-300' : 'text-gray-500'}`;
+        label.textContent = isAssistant ? 'Concierge' : 'Guest';
+
+        const text = document.createElement('p');
+        text.className = 'text-sm leading-relaxed whitespace-pre-wrap';
+        text.textContent = msg.text || '';
+
+        bubble.appendChild(label);
+        bubble.appendChild(text);
+
+        if (msg.timestamp) {
+          const ts = document.createElement('p');
+          ts.className = 'ts text-xs mt-1.5';
+          ts.textContent = formatTs(msg.timestamp);
+          bubble.appendChild(ts);
+        }
+
+        wrapper.appendChild(bubble);
+        container.appendChild(wrapper);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', loadTranscript);
+  </script>
+</body>
+</html>

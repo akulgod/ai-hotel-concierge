@@ -34,6 +34,7 @@ from pipecat.transports.daily.utils import (
     DailyRoomProperties,
 )
 
+from ai_hotel_concierge.dashboard.router import router as dashboard_router
 from ai_hotel_concierge.db.connection import close_pool
 from ai_hotel_concierge.runtime import bot
 
@@ -76,6 +77,7 @@ app = FastAPI(
     description="Prototype AI voice concierge using Sarvam STT/TTS, OpenAI LLM, and Daily.co",
     lifespan=lifespan,
 )
+app.include_router(dashboard_router)
 
 
 # ---------------------------------------------------------------------------
