@@ -115,6 +115,6 @@ def create_sarvam_tts_service(
         api_key=api_key,
         model=model,
         voice_id=voice_id,
-        sample_rate=22050,
+        sample_rate=16000,
         params=SarvamTTSService.InputParams(language=language, pace=1.2),
     )

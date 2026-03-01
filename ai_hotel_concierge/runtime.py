@@ -7,7 +7,6 @@ import os
 from dotenv import load_dotenv
 from loguru import logger
 
-from pipecat.audio.filters.noisereduce_filter import NoisereduceFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.pipeline.pipeline import Pipeline
@@ -95,10 +94,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(
                 params=VADParams(
-                    confidence=0.85,  # default 0.7 — less likely to trigger on background noise
-                    min_volume=0.75,  # default 0.6 — ignores quieter ambient sounds
-                    start_secs=0.3,   # default 0.2 — needs slightly longer to confirm speech start
-                    stop_secs=0.2,    # default — LLM processing latency is buffer enough
+                    confidence=0.7,   # default — relaxed for VM/remote deployment
+                    min_volume=0.6,   # default — relaxed to capture quieter guest speech
+                    start_secs=0.2,   # default
+                    stop_secs=0.2,    # default
                 )
             )
         ),
@@ -187,7 +186,6 @@ async def bot(runner_args: RunnerArguments) -> None:
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_filter=NoisereduceFilter(),
         ),
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
