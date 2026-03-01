@@ -27,3 +27,6 @@ steps:
           --command="sudo su - akulgod -c 'docker pull gcr.io/$PROJECT_ID/github.com/akulgod/ai-hotel-concierge:latest && docker stop concierge || true && docker rm concierge || true && docker run -d --restart=always --name concierge -p 8080:8080 --env-file /home/akulgod/.env -v /cloudsql:/cloudsql gcr.io/$PROJECT_ID/github.com/akulgod/ai-hotel-concierge:latest'"
 
 timeout: 1200s
+
+options:
+  default_logs_bucket_behavior: REGIONAL_USER_OWNED_BUCKET
