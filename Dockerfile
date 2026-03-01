@@ -5,10 +5,12 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# System libs for audio (numpy, noisereduce) and C extensions
+# System libs required by daily-python's native WebRTC audio stack and other C extensions
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libgomp1 \
+    libpulse0 \
+    libasound2 \
   && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt pyproject.toml README.md ./
