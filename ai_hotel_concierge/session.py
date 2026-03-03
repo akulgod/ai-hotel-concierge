@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -157,6 +158,8 @@ class ConciergeSession:
         self.call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.call_summary_latency_ms: int = 0
         self.llm_token_tracker = LLMTokenTracker()
+        # Per-turn response latency: set at on_user_turn_stopped, cleared after on_assistant_turn_stopped
+        self._turn_start_time: float | None = None
 
     async def on_client_connected(self, transport: Any, client: Any) -> None:
         self.call_start_time = datetime.now(timezone.utc)
@@ -231,6 +234,7 @@ class ConciergeSession:
 
         self.last_user_query = message.content or ""
         self.empty_response_retry_for_last_query = False
+        self._turn_start_time = time.perf_counter()
         self.transcript_turns.append(
             {
                 "role": "user",
@@ -244,11 +248,17 @@ class ConciergeSession:
     ) -> None:
         assistant_text = (message.content or "").strip()
 
+        turn_latency_ms = (
+            int((time.perf_counter() - self._turn_start_time) * 1000)
+            if self._turn_start_time is not None
+            else 0
+        )
         self.transcript_turns.append(
             {
                 "role": "assistant",
                 "content": message.content,
                 "timestamp": normalize_timestamp(getattr(message, "timestamp", None)),
+                "turn_latency_ms": turn_latency_ms,
             }
         )
         if assistant_text == "" and self.last_user_query and not self.empty_response_retry_for_last_query:
@@ -272,6 +282,11 @@ class ConciergeSession:
             )
             await self.task.queue_frames([LLMRunFrame()])
             return
+
+        # Latency is now recorded; reset for the next user turn.
+        # On empty-response retry (early return above), _turn_start_time is intentionally
+        # kept so the retry measures the full wait from the guest's perspective.
+        self._turn_start_time = None
 
         if not self.last_user_query.strip():
             return

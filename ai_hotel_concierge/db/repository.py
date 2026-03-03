@@ -81,12 +81,13 @@ async def insert_call_messages(
                     ts = datetime.now(timezone.utc)
             else:
                 ts = datetime.now(timezone.utc)
-            rows.append((call_id, speaker, message_text, idx + 1, ts))
+            turn_latency_ms = int(turn.get("turn_latency_ms", 0) or 0)
+            rows.append((call_id, speaker, message_text, idx + 1, ts, turn_latency_ms))
 
         await pool.executemany(
             """
-            INSERT INTO call_messages (call_id, speaker, message_text, sequence_number, timestamp)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO call_messages (call_id, speaker, message_text, sequence_number, timestamp, turn_latency_ms)
+            VALUES ($1, $2, $3, $4, $5, $6)
             """,
             rows,
         )
