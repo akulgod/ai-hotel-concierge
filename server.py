@@ -20,7 +20,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 import aiohttp
-import openai
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -36,7 +35,8 @@ from pipecat.transports.daily.utils import (
 )
 
 from ai_hotel_concierge.dashboard.router import router as dashboard_router
-from ai_hotel_concierge.db.connection import close_pool, get_pool
+from ai_hotel_concierge.db.connection import close_pool
+from ai_hotel_concierge.health import check_services
 from ai_hotel_concierge.runtime import bot
 
 load_dotenv(override=True)
@@ -55,54 +55,13 @@ def _room_name_component(value: str, *, default: str, maxlen: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Startup service health checks
-# ---------------------------------------------------------------------------
-
-async def _check_services() -> None:
-    """Check connectivity to DB, OpenAI, and Sarvam at startup. Logs bold status lines."""
-    # DB check
-    try:
-        pool = await get_pool()
-        if pool is not None:
-            await pool.fetchval("SELECT 1")
-            logger.opt(colors=True).info("<bold>[ DB       ] ✓  Connected</bold>")
-        else:
-            logger.opt(colors=True).warning("<bold>[ DB       ] ✗  Unavailable — pool returned None</bold>")
-    except Exception as exc:
-        logger.opt(colors=True).warning("<bold>[ DB       ] ✗  Unavailable — {}</bold>", exc)
-
-    # OpenAI check
-    try:
-        client = openai.AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        await client.models.list()
-        logger.opt(colors=True).info("<bold>[ OpenAI   ] ✓  Connected</bold>")
-    except Exception as exc:
-        logger.opt(colors=True).error("<bold>[ OpenAI   ] ✗  Failed — {}</bold>", exc)
-
-    # Sarvam check
-    try:
-        sarvam_key = os.getenv("SARVAM_API_KEY", "")
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                "https://api.sarvam.ai/",
-                headers={"API-Subscription-Key": sarvam_key},
-                timeout=aiohttp.ClientTimeout(total=5),
-            ) as resp:
-                logger.opt(colors=True).info(
-                    "<bold>[ Sarvam   ] ✓  Reachable (HTTP {})</bold>", resp.status
-                )
-    except Exception as exc:
-        logger.opt(colors=True).error("<bold>[ Sarvam   ] ✗  Unreachable — {}</bold>", exc)
-
-
-# ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Server starting (MAX_CONCURRENT_CALLS={})", MAX_CONCURRENT_CALLS)
-    await _check_services()
+    await check_services()
     yield
     # Shutdown: cancel active pipeline tasks, then close the DB pool.
     for call_id, task in list(_active_calls.items()):

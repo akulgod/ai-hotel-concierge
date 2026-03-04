@@ -13,6 +13,7 @@ from loguru import logger
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.transcriptions.language import Language
 from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.aggregators.llm_response_universal import (
     AssistantTurnStoppedMessage,
@@ -21,7 +22,12 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.runner.types import RunnerArguments
 
-from ai_hotel_concierge.pricing import compute_llm_cost_inr, compute_stt_cost_inr, compute_tts_cost_inr
+from ai_hotel_concierge.pricing import (
+    compute_llm_cost_inr,
+    compute_stt_cost_inr,
+    compute_tts_cost_inr,
+    GEMINI_TTS_AUDIO_TOKENS_PER_SECOND,
+)
 from ai_hotel_concierge.call_context import (
     ParticipantContext,
     extract_participant_metadata,
@@ -39,6 +45,7 @@ from ai_hotel_concierge.db.repository import (
 from ai_hotel_concierge.guest_profile import GuestProfile, resolve_guest_profile
 from ai_hotel_concierge.language import detect_target_language_code, get_language_display_name
 from ai_hotel_concierge.recordings import normalize_timestamp, persist_audio_only
+from ai_hotel_concierge.sarvam_runtime import TTS_LANGUAGE_MAP
 
 
 class LLMTokenTracker(BaseObserver):
@@ -217,8 +224,9 @@ class ConciergeSession:
         detected_language = detect_target_language_code(message.content)
         if detected_language != self.current_tts_language:
             self.current_tts_language = detected_language
+            lang_enum = TTS_LANGUAGE_MAP.get(self.current_tts_language, Language.EN_IN)
             await self.task.queue_frames(
-                [TTSUpdateSettingsFrame(settings={"target_language_code": self.current_tts_language})]
+                [TTSUpdateSettingsFrame(settings={"language": lang_enum})]
             )
             lang_name = get_language_display_name(detected_language)
             self.messages.append(
@@ -518,10 +526,14 @@ class ConciergeSession:
                 "model_type": "tts",
                 "model_name": f"{self.tts_model}-{self.selected_speaker}",
                 "input_tokens": tts_input_chars,
-                "output_tokens": 0,
+                "output_tokens": int(audio_duration_seconds * GEMINI_TTS_AUDIO_TOKENS_PER_SECOND),
                 "cached_tokens": 0,
                 "latency_ms": 0,
-                "cost_estimate": compute_tts_cost_inr(self.tts_model, tts_input_chars),
+                "cost_estimate": compute_tts_cost_inr(
+                    self.tts_model,
+                    tts_input_chars,
+                    int(audio_duration_seconds * GEMINI_TTS_AUDIO_TOKENS_PER_SECOND),
+                ),
             },
         ]
         await insert_model_invocations(

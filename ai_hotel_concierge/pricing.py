@@ -25,6 +25,13 @@ GPT_4O_MINI_OUTPUT_USD_PER_M = 0.60
 SAARAS_V3_INR_PER_HOUR = 30.0          # charged per second of audio
 BULBUL_V3_INR_PER_10K_CHARS = 30.0
 
+# Gemini TTS — dual billing: input chars + audio output tokens
+# Input:  $0.50 / 1M text input characters → ₹0.455 / 10k chars (at ₹91/$)
+# Output: $10.00 / 1M audio output tokens; 25 audio tokens = 1 second of speech
+GEMINI_TTS_INR_PER_10K_CHARS = 0.455           # $0.50/1M input chars × ₹91
+GEMINI_TTS_OUTPUT_USD_PER_M = 10.00            # $10 / 1M audio output tokens
+GEMINI_TTS_AUDIO_TOKENS_PER_SECOND = 25        # 25 audio tokens per second of speech
+
 
 def compute_llm_cost_inr(
     model_name: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0
@@ -69,11 +76,15 @@ def compute_stt_cost_inr(model_name: str, audio_duration_seconds: float) -> floa
     return 0.0
 
 
-def compute_tts_cost_inr(model_name: str, input_chars: int) -> float:
-    """Return INR cost for a Sarvam TTS call. Unknown models return 0.0."""
+def compute_tts_cost_inr(model_name: str, input_chars: int, output_tokens: int = 0) -> float:
+    """Return INR cost for a TTS call. Unknown models return 0.0."""
     name = (model_name or "").lower()
     if "bulbul" in name:
         ten_k_blocks = input_chars / 10_000.0
         return round(ten_k_blocks * BULBUL_V3_INR_PER_10K_CHARS, 3)
+    if "gemini" in name:
+        input_cost_usd = (input_chars / 1_000_000) * 0.50
+        output_cost_usd = (output_tokens / 1_000_000) * GEMINI_TTS_OUTPUT_USD_PER_M
+        return round((input_cost_usd + output_cost_usd) * USD_TO_INR, 3)
     logger.warning("compute_tts_cost_inr: unknown model '{}'; returning 0.0", model_name)
     return 0.0

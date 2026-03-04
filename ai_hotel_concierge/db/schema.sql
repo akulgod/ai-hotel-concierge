@@ -78,10 +78,6 @@ CREATE TABLE IF NOT EXISTS call_messages (
     CONSTRAINT uq_call_messages_call_sequence UNIQUE (call_id, sequence_number)
 );
 
--- Idempotent migration for existing databases
-ALTER TABLE call_messages
-    ADD COLUMN IF NOT EXISTS turn_latency_ms INTEGER NOT NULL DEFAULT 0;
-
 CREATE INDEX IF NOT EXISTS idx_call_messages_call_id
     ON call_messages (call_id, sequence_number);
 

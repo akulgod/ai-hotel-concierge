@@ -13,23 +13,11 @@ from pipecat.transcriptions.language import Language
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.protocol import State
 
+from ai_hotel_concierge.language import TTS_LANGUAGE_MAP
 from ai_hotel_concierge.paths import DEFAULT_TTS_MODEL
 
 _LAST_TTS_SPEAKER: str | None = None
 _ALLOWED_TTS_SPEAKERS: list[str] = ["rohan", "sunny", "priya"]
-
-_TTS_LANGUAGE_MAP: dict[str, Language] = {
-    "en-IN": Language.EN_IN,
-    "hi-IN": Language.HI_IN,
-    "bn-IN": Language.BN_IN,
-    "pa-IN": Language.PA_IN,
-    "gu-IN": Language.GU_IN,
-    "od-IN": Language.OR_IN,
-    "ta-IN": Language.TA_IN,
-    "te-IN": Language.TE_IN,
-    "kn-IN": Language.KN_IN,
-    "ml-IN": Language.ML_IN,
-}
 
 
 def resolve_sarvam_tts_model() -> str:
@@ -110,7 +98,7 @@ def create_sarvam_tts_service(
     target_language_code: str = "en-IN",
 ) -> SarvamTTSService:
     """Create TTS service with explicit SDK-aligned parameter object."""
-    language = _TTS_LANGUAGE_MAP.get(target_language_code, Language.EN_IN)
+    language = TTS_LANGUAGE_MAP.get(target_language_code, Language.EN_IN)
     return _SarvamTTSServiceNoAutoPing(
         api_key=api_key,
         model=model,
