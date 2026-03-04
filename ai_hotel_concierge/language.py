@@ -1,4 +1,20 @@
-"""Language heuristics used for TTS target selection."""
+"""Language heuristics and mappings used for TTS target selection."""
+
+from pipecat.transcriptions.language import Language
+
+# Maps Sarvam language codes → pipecat Language enum; shared by all TTS backends.
+TTS_LANGUAGE_MAP: dict[str, Language] = {
+    "en-IN": Language.EN_IN,
+    "hi-IN": Language.HI_IN,
+    "bn-IN": Language.BN_IN,
+    "pa-IN": Language.PA_IN,
+    "gu-IN": Language.GU_IN,
+    "od-IN": Language.OR_IN,
+    "ta-IN": Language.TA_IN,
+    "te-IN": Language.TE_IN,
+    "kn-IN": Language.KN_IN,
+    "ml-IN": Language.ML_IN,
+}
 
 _LANGUAGE_CODE_TO_NAME: dict[str, str] = {
     "en-IN": "English",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +13,7 @@ from loguru import logger
 from pipecat.frames.frames import LLMRunFrame, MetricsFrame, TTSUpdateSettingsFrame
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.transcriptions.language import Language
 from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.aggregators.llm_response_universal import (
     AssistantTurnStoppedMessage,
@@ -20,7 +22,12 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.runner.types import RunnerArguments
 
-from ai_hotel_concierge.pricing import compute_llm_cost_inr, compute_stt_cost_inr, compute_tts_cost_inr
+from ai_hotel_concierge.pricing import (
+    compute_llm_cost_inr,
+    compute_stt_cost_inr,
+    compute_tts_cost_inr,
+    GEMINI_TTS_AUDIO_TOKENS_PER_SECOND,
+)
 from ai_hotel_concierge.call_context import (
     ParticipantContext,
     extract_participant_metadata,
@@ -38,6 +45,7 @@ from ai_hotel_concierge.db.repository import (
 from ai_hotel_concierge.guest_profile import GuestProfile, resolve_guest_profile
 from ai_hotel_concierge.language import detect_target_language_code, get_language_display_name
 from ai_hotel_concierge.recordings import normalize_timestamp, persist_audio_only
+from ai_hotel_concierge.sarvam_runtime import TTS_LANGUAGE_MAP
 
 
 class LLMTokenTracker(BaseObserver):
@@ -157,6 +165,8 @@ class ConciergeSession:
         self.call_summary_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.call_summary_latency_ms: int = 0
         self.llm_token_tracker = LLMTokenTracker()
+        # Per-turn response latency: set at on_user_turn_stopped, cleared after on_assistant_turn_stopped
+        self._turn_start_time: float | None = None
 
     async def on_client_connected(self, transport: Any, client: Any) -> None:
         self.call_start_time = datetime.now(timezone.utc)
@@ -214,8 +224,9 @@ class ConciergeSession:
         detected_language = detect_target_language_code(message.content)
         if detected_language != self.current_tts_language:
             self.current_tts_language = detected_language
+            lang_enum = TTS_LANGUAGE_MAP.get(self.current_tts_language, Language.EN_IN)
             await self.task.queue_frames(
-                [TTSUpdateSettingsFrame(settings={"target_language_code": self.current_tts_language})]
+                [TTSUpdateSettingsFrame(settings={"language": lang_enum})]
             )
             lang_name = get_language_display_name(detected_language)
             self.messages.append(
@@ -231,6 +242,7 @@ class ConciergeSession:
 
         self.last_user_query = message.content or ""
         self.empty_response_retry_for_last_query = False
+        self._turn_start_time = time.perf_counter()
         self.transcript_turns.append(
             {
                 "role": "user",
@@ -244,11 +256,17 @@ class ConciergeSession:
     ) -> None:
         assistant_text = (message.content or "").strip()
 
+        turn_latency_ms = (
+            int((time.perf_counter() - self._turn_start_time) * 1000)
+            if self._turn_start_time is not None
+            else 0
+        )
         self.transcript_turns.append(
             {
                 "role": "assistant",
                 "content": message.content,
                 "timestamp": normalize_timestamp(getattr(message, "timestamp", None)),
+                "turn_latency_ms": turn_latency_ms,
             }
         )
         if assistant_text == "" and self.last_user_query and not self.empty_response_retry_for_last_query:
@@ -272,6 +290,11 @@ class ConciergeSession:
             )
             await self.task.queue_frames([LLMRunFrame()])
             return
+
+        # Latency is now recorded; reset for the next user turn.
+        # On empty-response retry (early return above), _turn_start_time is intentionally
+        # kept so the retry measures the full wait from the guest's perspective.
+        self._turn_start_time = None
 
         if not self.last_user_query.strip():
             return
@@ -503,10 +526,14 @@ class ConciergeSession:
                 "model_type": "tts",
                 "model_name": f"{self.tts_model}-{self.selected_speaker}",
                 "input_tokens": tts_input_chars,
-                "output_tokens": 0,
+                "output_tokens": int(audio_duration_seconds * GEMINI_TTS_AUDIO_TOKENS_PER_SECOND),
                 "cached_tokens": 0,
                 "latency_ms": 0,
-                "cost_estimate": compute_tts_cost_inr(self.tts_model, tts_input_chars),
+                "cost_estimate": compute_tts_cost_inr(
+                    self.tts_model,
+                    tts_input_chars,
+                    int(audio_duration_seconds * GEMINI_TTS_AUDIO_TOKENS_PER_SECOND),
+                ),
             },
         ]
         await insert_model_invocations(

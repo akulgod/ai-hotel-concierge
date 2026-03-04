@@ -38,12 +38,8 @@ from ai_hotel_concierge.paths import (
     DEFAULT_CALL_START_PROFILE_PATH,
     ensure_runtime_dirs,
 )
-from ai_hotel_concierge.sarvam_runtime import (
-    choose_session_tts_speaker,
-    create_sarvam_stt_service,
-    create_sarvam_tts_service,
-    resolve_sarvam_tts_model,
-)
+from ai_hotel_concierge.gemini_runtime import create_gemini_tts_service
+from ai_hotel_concierge.sarvam_runtime import create_sarvam_stt_service
 from ai_hotel_concierge.session import ConciergeSession
 
 
@@ -74,14 +70,23 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 
     # --- Service factories ---
     stt = create_sarvam_stt_service(api_key=sarvam_key)
-    tts_model = resolve_sarvam_tts_model()
-    selected_speaker = choose_session_tts_speaker(tts_model)
-    tts = create_sarvam_tts_service(
-        api_key=sarvam_key,
+    tts_model = os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-tts")
+    selected_speaker = os.getenv("GEMINI_TTS_VOICE", "Kore")
+    gemini_credentials_path = os.getenv("GOOGLE_CREDENTIALS_PATH") or None
+    gemini_speaking_rate = float(os.getenv("GEMINI_TTS_SPEAKING_RATE", "1.2"))
+    _CONCIERGE_TTS_PROMPT = (
+        "You are a warm, helpful, and formal concierge at a prestigious 5-star hotel. "
+        "Speak with refinement, clarity, and professional composure."
+    )
+    tts = create_gemini_tts_service(
+        credentials_path=gemini_credentials_path,
         model=tts_model,
         voice_id=selected_speaker,
         target_language_code="en-IN",
+        speaking_rate=gemini_speaking_rate,
+        prompt=_CONCIERGE_TTS_PROMPT,
     )
+    logger.info("Using Gemini TTS model '{}' voice '{}'", tts_model, selected_speaker)
     llm = create_openai_llm_service(api_key=openai_key, model=llm_model)
 
     # --- Context & aggregators ---

@@ -45,6 +45,7 @@ entities:
       speaker: [GUEST, AI, HUMAN]
       message_text: text
       sequence_number: integer
+      turn_latency_ms: integer   # ms from user_turn_stopped to assistant_turn_stopped; 0 for user rows
       timestamp: timestamp
     purpose: conversation_replay_and_debugging
 
@@ -139,6 +140,7 @@ analytics_capabilities:
   - ai_handled_percentage
   - integration_success_rate
   - model_cost_tracking
+  - per_turn_response_latency
 
 scalability_notes:
   - multi_hotel_ready: true

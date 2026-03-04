@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS call_messages (
     speaker         TEXT        NOT NULL CHECK (speaker IN ('user', 'assistant')),
     message_text    TEXT        NOT NULL DEFAULT '',
     sequence_number INTEGER     NOT NULL,
+    turn_latency_ms INTEGER     NOT NULL DEFAULT 0,   -- ms from user_turn_stopped to assistant_turn_stopped; 0 for user rows
     timestamp       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_call_messages_call_sequence UNIQUE (call_id, sequence_number)
 );

@@ -5,7 +5,7 @@ description = "AI voice agent prototype for hotel concierge using Sarvam STT/TTS
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 dependencies = [
-    "pipecat-ai[runner,webrtc,daily,sarvam]",
+    "pipecat-ai[runner,webrtc,daily,sarvam,google]",
     "fastapi",
     "uvicorn[standard]",
     "python-dotenv",
