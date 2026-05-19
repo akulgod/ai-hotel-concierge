@@ -267,3 +267,7 @@ For real phone numbers (PSTN), use a telephony provider (e.g. Plivo or Exotel) a
 - `server.py` — FastAPI server with `GET /`, `POST /join` (multi-call dispatch), and `GET /calls`.
 - `hotel-facts.json` — Hotel facts (single source of truth for answers).
 - `recordings/` — Per-call session JSON and audio (gitignored).
+
+## License
+
+This project is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later).
